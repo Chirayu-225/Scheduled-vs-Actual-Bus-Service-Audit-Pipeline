@@ -74,6 +74,18 @@ bus-audit run           # silver -> gold -> corrected GTFS, prints a summary
 pytest                  # 16 tests, about 10 s
 ```
 
+**Windows:** `make` is usually not installed. Run the same three steps with PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\demo.ps1
+```
+
+The script writes to `data\demo` and clears that folder on each run. To view those results, set
+`$env:BUS_AUDIT_DATA_DIR = "data\demo"` before you start the API or the dashboard.
+
+Note: `make demo` deletes the whole `data/` folder, and `bus-audit simulate` overwrites
+`data/static/gtfs.zip`. Keep a copy of any real feed or recording outside those paths.
+
 The simulator injects ghost trips, late starts (bunching), a route that is 50% slower than its
 timetable from 17:00 to 20:00, a route that runs early, GPS noise and jumps, duplicates, silent
 buses, and missing trip IDs. The tests check that the pipeline finds them.
