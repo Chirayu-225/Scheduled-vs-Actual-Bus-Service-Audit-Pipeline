@@ -1,0 +1,263 @@
+"""Silver -> gold: snap GPS points to route shapes, split them into runs, find the time each run
+passes each stop, and match each run to a scheduled trip.
+
+Steps
+  1. Split each vehicle's points into blocks (trip_id change or a gap > 10 min).
+  2. Blocks with a trip_id use the trip's shape. Blocks without one are split again where the
+     direction of travel changes, and each piece gets the shape with the most forward progress.
+  3. Snap points to the shape (distance along + offset). Drop points too far from the shape.
+  4. Stop passage time = first time the (monotonic) distance along the shape reaches the stop.
+  5. Match runs to scheduled trips. Tagged runs keep their trip. Untagged runs are matched
+     one-to-one by the smallest median time difference (greedy, best score first).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import shapely
+
+from ..config import Settings
+from ..gtfs_static import Pattern, StaticGTFS
+from ..quality.schemas import arrivals_schema, validate
+
+BLOCK_GAP_S = 600
+REVERSAL_M = 200.0
+ORIGIN_TOL_M = 25.0
+START_TOL_M = 60.0
+END_TOL_M = 40.0
+MAX_MATCH_S = 1800
+EARLY_LIMIT_S = 180
+EARLY_WEIGHT = 2.5
+
+
+@dataclass
+class Run:
+    run_id: str
+    vehicle_id: str
+    pattern: Pattern
+    tagged_trip_id: str | None
+    ts: np.ndarray
+    dist: np.ndarray
+    lat: np.ndarray
+    lon: np.ndarray
+
+
+def _project(gtfs: StaticGTFS, pattern: Pattern, lat: np.ndarray, lon: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    x, y = gtfs.proj.to_xy(lat, lon)
+    pts = shapely.points(x, y)
+    return shapely.line_locate_point(pattern.line, pts), shapely.distance(pattern.line, pts)
+
+
+def _split_by_direction(dist: np.ndarray, threshold_m: float = REVERSAL_M) -> list[np.ndarray]:
+    """Split where the vehicle turns back by more than threshold_m (zig-zag pivots).
+
+    A small threshold would cut a trip at every dwell because of GPS noise, so the split
+    needs a real reversal of a few hundred metres, as at a terminal.
+    """
+    n = len(dist)
+    if n < 2:
+        return [np.arange(n)]
+    cuts: list[int] = []
+    pivot, extreme, direction = 0, 0, 0
+    for i in range(1, n):
+        if direction == 0:
+            if dist[i] - dist[pivot] > threshold_m:
+                direction, extreme = 1, i
+            elif dist[pivot] - dist[i] > threshold_m:
+                direction, extreme = -1, i
+        elif direction == 1:
+            if dist[i] >= dist[extreme]:
+                extreme = i
+            elif dist[extreme] - dist[i] > threshold_m:
+                cuts.append(extreme + 1)
+                pivot, extreme, direction = extreme, i, -1
+        else:
+            if dist[i] <= dist[extreme]:
+                extreme = i
+            elif dist[i] - dist[extreme] > threshold_m:
+                cuts.append(extreme + 1)
+                pivot, extreme, direction = extreme, i, 1
+    return np.split(np.arange(n), cuts)
+
+
+def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[Run]:
+    trip_shape = gtfs.trips.set_index("trip_id")["shape_id"].to_dict()
+    max_off = settings.max_snap_offset_m
+    runs: list[Run] = []
+    pos = pos.sort_values(["vehicle_id", "ts"])
+    for vehicle_id, v in pos.groupby("vehicle_id", sort=False):
+        trip_key = v["trip_id"].fillna("")
+        new_block = (trip_key != trip_key.shift()) | (v["ts"].diff() > BLOCK_GAP_S)
+        for _, blk in v.groupby(new_block.cumsum()):
+            lat, lon, ts = blk["lat"].to_numpy(), blk["lon"].to_numpy(), blk["ts"].to_numpy()
+            tagged = blk["trip_id"].iloc[0]
+            if isinstance(tagged, str) and tagged in trip_shape and trip_shape[tagged] in gtfs.patterns:
+                pieces = [(np.arange(len(blk)), gtfs.patterns[trip_shape[tagged]])]
+            else:
+                tagged = None
+                route_id = blk["route_id"].dropna()
+                cands = gtfs.patterns_for_route(route_id.iloc[0]) if len(route_id) else []
+                if not cands:
+                    x0, y0 = gtfs.proj.to_xy(lat[len(lat) // 2], lon[len(lon) // 2])
+                    cands = gtfs.nearby_patterns(float(x0), float(y0), max_off)
+                if not cands:
+                    continue
+                d0, _ = _project(gtfs, cands[0], lat, lon)
+                pieces = []
+                for idx in _split_by_direction(d0):
+                    if len(idx) < 3:
+                        continue
+                    best, best_prog = None, 0.0
+                    for p in cands:
+                        d, off = _project(gtfs, p, lat[idx], lon[idx])
+                        ok = off <= max_off
+                        if ok.mean() < 0.8:
+                            continue
+                        prog = d[ok][-1] - d[ok][0]
+                        if prog > best_prog:
+                            best, best_prog = p, prog
+                    if best is not None and best_prog >= min(1000.0, 0.3 * best.line.length):
+                        pieces.append((idx, best))
+            for idx, pattern in pieces:
+                d, off = _project(gtfs, pattern, lat[idx], lon[idx])
+                ok = off <= max_off
+                if ok.sum() < 3:
+                    continue
+                runs.append(
+                    Run(
+                        run_id=f"{vehicle_id}:{int(ts[idx][ok][0])}",
+                        vehicle_id=str(vehicle_id),
+                        pattern=pattern,
+                        tagged_trip_id=tagged,
+                        ts=ts[idx][ok],
+                        dist=d[ok],
+                        lat=lat[idx][ok],
+                        lon=lon[idx][ok],
+                    )
+                )
+    return runs
+
+
+def stop_passages(run: Run) -> pd.DataFrame:
+    dist = np.maximum.accumulate(run.dist)  # GPS noise can move a bus backwards; buses do not
+    xp, first = np.unique(dist, return_index=True)
+    fp = run.ts[first].astype(float)
+    rows = []
+    for k, (stop_id, s) in enumerate(zip(run.pattern.stop_ids, run.pattern.stop_dist, strict=True)):
+        if k == 0 and dist[0] <= s + ORIGIN_TOL_M:
+            # origin: use the departure time = last time the bus is still at the first stop
+            t = float(run.ts[np.flatnonzero(dist <= s + ORIGIN_TOL_M)[-1]])
+        elif s < xp[0]:
+            if xp[0] - s > START_TOL_M:
+                continue
+            t = fp[0]
+        elif s > xp[-1]:
+            if s - xp[-1] > END_TOL_M:
+                continue
+            t = fp[-1]
+        else:
+            t = float(np.interp(s, xp, fp))
+        rows.append((run.run_id, run.vehicle_id, run.pattern.shape_id, run.pattern.route_id,
+                     run.tagged_trip_id, stop_id, k, t))
+    return pd.DataFrame(rows, columns=["run_id", "vehicle_id", "shape_id", "route_id", "tagged_trip_id",
+                                       "stop_id", "pattern_idx", "obs_ts"])
+
+
+def service_days(ts: pd.Series, tz: str) -> list[date]:
+    local = pd.to_datetime(ts, unit="s", utc=True).dt.tz_convert(ZoneInfo(tz)).dt.date
+    days = set(local.unique())
+    days |= {d - timedelta(days=1) for d in days}  # trips that started before midnight
+    return sorted(days)
+
+
+def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
+    """Return run_id -> (trip_id, service_date, score_s)."""
+    sched = sched.copy()
+    sched["sched_ts"] = np.where(sched["stop_sequence"] == sched.groupby(["service_date", "trip_id"])["stop_sequence"].transform("min"),
+                                 sched["sched_dep_ts"], sched["sched_arr_ts"])
+    candidates = []
+    for shape_id, p_shape in passages.groupby("shape_id"):
+        s_shape = sched[sched["shape_id"] == shape_id]
+        if s_shape.empty:
+            continue
+        mat = s_shape.pivot_table(index=["service_date", "trip_id"], columns="stop_id", values="sched_ts", aggfunc="first")
+        keys = list(mat.index)
+        cols = {c: i for i, c in enumerate(mat.columns)}
+        values = mat.to_numpy(dtype=float)
+        for run_id, pr in p_shape.groupby("run_id"):
+            col_idx = [cols[s] for s in pr["stop_id"] if s in cols]
+            obs = np.array([t for s, t in zip(pr["stop_id"], pr["obs_ts"], strict=True) if s in cols])
+            if not col_idx:
+                continue
+            with np.errstate(all="ignore"):
+                raw = obs - values[:, col_idx]
+                # buses are often very late but seldom very early, so early matches cost more
+                cost = np.where(raw < -EARLY_LIMIT_S, EARLY_WEIGHT * np.abs(raw), np.abs(raw))
+                diff = np.nanmedian(cost, axis=1)
+            tagged = pr["tagged_trip_id"].iloc[0]
+            if isinstance(tagged, str):
+                opts = [i for i, k in enumerate(keys) if k[1] == tagged and not np.isnan(diff[i])]
+                if opts:
+                    i = min(opts, key=lambda j: diff[j])
+                    candidates.append((-1.0, run_id, keys[i], float(diff[i])))  # forced: priority first
+                continue
+            order = np.argsort(diff)[:4]
+            for i in order:
+                if not np.isnan(diff[i]) and diff[i] <= MAX_MATCH_S:
+                    candidates.append((float(diff[i]), run_id, keys[i], float(diff[i])))
+    candidates.sort(key=lambda c: c[0])
+    used_runs, used_trips, out = set(), set(), []
+    for _, run_id, key, score in candidates:
+        if run_id in used_runs or key in used_trips:
+            continue
+        used_runs.add(run_id)
+        used_trips.add(key)
+        out.append((run_id, key[1], key[0], score))
+    return pd.DataFrame(out, columns=["run_id", "trip_id", "service_date", "match_score_s"])
+
+
+def compute_arrivals(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> tuple[pd.DataFrame, pd.DataFrame]:
+    runs = build_runs(pos, gtfs, settings)
+    if not runs:
+        raise ValueError("No vehicle runs could be snapped to the GTFS shapes. Check that the static GTFS matches the feed.")
+    passages = pd.concat([stop_passages(r) for r in runs], ignore_index=True)
+    days = service_days(pos["ts"], settings.timezone)
+    sched = gtfs.scheduled_stop_times(days)
+    matches = match_runs(passages, sched)
+    arr = passages.merge(matches, on="run_id", how="left")
+    sched_cols = sched[["service_date", "trip_id", "stop_id", "stop_sequence", "sched_arr_ts", "sched_dep_ts"]]
+    arr = arr.merge(sched_cols, on=["service_date", "trip_id", "stop_id"], how="left")
+    sched_min = sched.groupby(["service_date", "trip_id"])["stop_sequence"].min().rename("trip_first_seq")
+    arr = arr.merge(sched_min, left_on=["service_date", "trip_id"], right_index=True, how="left")
+    is_origin = arr["stop_sequence"] == arr["trip_first_seq"]
+    arr["sched_ts"] = np.where(is_origin, arr["sched_dep_ts"], arr["sched_arr_ts"])
+    arr["delay_s"] = arr["obs_ts"] - arr["sched_ts"]
+    arr["matched"] = arr["trip_id"].notna()
+    arr["trip_id_source"] = np.where(arr["tagged_trip_id"].notna(), "feed", np.where(arr["matched"], "inferred", "none"))
+    arr = arr.drop(columns=["trip_first_seq", "sched_arr_ts", "sched_dep_ts"])
+    arr["obs_ts"] = arr["obs_ts"].round().astype("int64")
+
+    snapped = pd.concat(
+        [pd.DataFrame({"run_id": r.run_id, "vehicle_id": r.vehicle_id, "shape_id": r.pattern.shape_id,
+                       "route_id": r.pattern.route_id, "ts": r.ts, "lat": r.lat, "lon": r.lon, "dist_m": r.dist})
+         for r in runs], ignore_index=True)
+    snapped = snapped.merge(matches[["run_id", "trip_id"]], on="run_id", how="left")
+    return arr.sort_values(["route_id", "shape_id", "stop_id", "obs_ts"]).reset_index(drop=True), snapped
+
+
+def run_arrivals(settings: Settings, gtfs: StaticGTFS | None = None) -> tuple[Path, int]:
+    gtfs = gtfs or StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone)
+    pos = pd.read_parquet(settings.silver_dir / "positions.parquet")
+    arr, snapped = compute_arrivals(pos, gtfs, settings)
+    validate(arr, arrivals_schema, "stop_arrivals")
+    settings.gold_dir.mkdir(parents=True, exist_ok=True)
+    out = settings.gold_dir / "stop_arrivals.parquet"
+    arr.to_parquet(out, index=False)
+    snapped.to_parquet(settings.silver_dir / "snapped_positions.parquet", index=False)
+    return out, len(arr)

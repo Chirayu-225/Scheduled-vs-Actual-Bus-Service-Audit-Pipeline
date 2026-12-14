@@ -1,0 +1,78 @@
+# Default:            docker compose up --build        -> seed data, API, dashboard, Dagster
+# With streaming:     docker compose --profile stream up --build
+#                     (adds Redpanda + poller -> Redpanda -> consumer -> bronze, fed by the mock live feed)
+x-app: &app
+  build: .
+  image: bus-audit:latest
+  volumes:
+    - ./data:/app/data
+  environment:
+    BUS_AUDIT_DATA_DIR: /app/data
+    BUS_AUDIT_API_KEY: ${BUS_AUDIT_API_KEY:-}
+
+services:
+  seed:
+    <<: *app
+    command: >
+      sh -c "test -f /app/data/gold/summary.json ||
+             (bus-audit simulate && bus-audit replay && bus-audit run)"
+
+  api:
+    <<: *app
+    command: bus-audit serve --host 0.0.0.0 --port 8000 --mock-speed 10
+    ports: ["8000:8000"]
+    depends_on:
+      seed: { condition: service_completed_successfully }
+
+  dashboard:
+    <<: *app
+    command: streamlit run src/bus_audit/dashboard/app.py --server.address 0.0.0.0 --server.port 8501 --server.headless true
+    ports: ["8501:8501"]
+    depends_on:
+      seed: { condition: service_completed_successfully }
+
+  dagster:
+    <<: *app
+    command: dagster dev -m bus_audit.orchestration.definitions -h 0.0.0.0 -p 3000
+    ports: ["3000:3000"]
+    depends_on:
+      seed: { condition: service_completed_successfully }
+
+  redpanda:
+    profiles: ["stream"]
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+      - --smp 1
+      - --memory 1G
+      - --mode dev-container
+    ports: ["19092:19092"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 5s
+      retries: 20
+
+  poller:
+    <<: *app
+    profiles: ["stream"]
+    # Replace the URL with the live Delhi feed once you have an API key.
+    command: bus-audit poll --url http://api:8000/mock/VehiclePositions.pb --record
+    environment:
+      BUS_AUDIT_DATA_DIR: /app/data/stream
+      BUS_AUDIT_KAFKA_BOOTSTRAP: redpanda:9092
+      BUS_AUDIT_POLL_SECONDS: "2"
+    depends_on:
+      redpanda: { condition: service_healthy }
+      api: { condition: service_started }
+
+  consumer:
+    <<: *app
+    profiles: ["stream"]
+    command: bus-audit consume
+    environment:
+      BUS_AUDIT_DATA_DIR: /app/data/stream
+      BUS_AUDIT_KAFKA_BOOTSTRAP: redpanda:9092
+    depends_on:
+      redpanda: { condition: service_healthy }
