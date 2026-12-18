@@ -32,9 +32,9 @@ if summary.get("headline"):
     st.subheader(summary["headline"]["text"])
 
 c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("On-time arrivals", f"{summary['on_time_pct']}%")
-c2.metric("Ghost trips", summary["ghost_trips"])
-c3.metric("Bunching incidents", summary["bunching_incidents"])
+c1.metric("On-time arrivals (high-confidence runs)", f"{summary['on_time_pct']}%")
+c2.metric("Ghost trips (experimental)", summary["ghost_trips"])
+c3.metric("Bunching incidents (experimental)", summary["bunching_incidents"])
 c4.metric("Runs matched", f"{summary['runs_matched']}/{summary['runs']}")
 c5.metric("Trips re-timed", summary.get("trips_retimed", "-"))
 
