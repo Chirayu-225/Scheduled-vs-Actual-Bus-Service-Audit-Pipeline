@@ -37,6 +37,7 @@ HELP = {
 }
 BADGE_HELP = {
     "high": "Direct count: counted from the feed and the timetable, with no matching step.",
+    "lead": "Experimental: a lead to check. It uses no matching, but the feed does not carry every bus.",
     "experimental": "Matched (experimental): depends on matching a bus to a scheduled trip, which cannot be checked on this data.",
 }
 
@@ -201,8 +202,9 @@ def brand() -> None:
 
 # ------------------------------------------------------------------ components
 def badge(kind: str) -> str:
-    text = {"high": "Direct count", "experimental": "Matched (experimental)"}[kind]
-    return f'<span class="bus-badge {kind}" title="{html.escape(BADGE_HELP[kind])}">{text}</span>'
+    text = {"high": "Direct count", "experimental": "Matched (experimental)", "lead": "Experimental"}[kind]
+    css = "experimental" if kind == "lead" else kind
+    return f'<span class="bus-badge {css}" title="{html.escape(BADGE_HELP[kind])}">{text}</span>'
 
 
 def kpi(label: str, value: str, caption: str = "", help: str = "", kind: str | None = None) -> None:

@@ -26,11 +26,11 @@ def leads_tab() -> None:
         ui.takeaway("A lead is not a cancelled trip: the feed does not carry every bus, so many of these buses may simply be missing from it.")
     ui.kpi_row([
         dict(label="Missing trip leads", value=ui.fmt_count(len(g)), caption="scheduled trips with no live trip nearby",
-             help=ui.HELP["leads"], kind="experimental"),
+             help=ui.HELP["leads"], kind="lead"),
         dict(label="On busy routes", value=ui.fmt_count(int((g["confidence"] == "high").sum()) if len(g) else 0),
-             caption="on routes with a short gap between buses", help=ui.HELP["gap"], kind="experimental"),
+             caption="on routes with a short gap between buses", help=ui.HELP["gap"], kind="lead"),
         dict(label="Bus seen nearby", value=ui.fmt_pct(100 * s.get("ghosts_with_vehicle_on_route_30min", 0) / max(len(g), 1)),
-             caption="of leads have a bus on the route within 30 min", kind="experimental"),
+             caption="of leads have a bus on the route within 30 min", kind="lead"),
     ])
     if g.empty:
         ui.empty_state("missing trip leads")
@@ -50,7 +50,7 @@ def leads_tab() -> None:
         .reset_index())
     top = top.sort_values(["Strongest", "Leads"], ascending=[False, False]).head(10)
     st.markdown("**Top 10 routes by missing trips**")
-    st.caption("Strongest leads first, then by number of trips.")
+    st.caption("Busiest routes first, then by number of trips.")
     st.dataframe(top[["Route", "Leads", "First scheduled", "Gap between buses (min)"]], hide_index=True, width="stretch",
                  column_config={"Route": st.column_config.TextColumn("Route", width="large", help="Full route name; hover a cell to read it all.")})
     with st.expander(f"Show all {len(t):,} missing trips"):

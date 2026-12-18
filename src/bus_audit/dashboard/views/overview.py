@@ -84,7 +84,7 @@ def render() -> None:
         st.markdown("**Trip-level results**")
         runs = s.get("runs_by_confidence", {})
         rows = [
-            ("Missing trip leads", f"{s.get('ghost_trips', 0):,}", "Matched (experimental)"),
+            ("Missing trip leads", f"{s.get('ghost_trips', 0):,}", "Experimental"),
             ("Clumped buses (incidents)", f"{s.get('bunching_incidents', 0):,}", "Matched (experimental)"),
             ("On time (experimental)", ui.fmt_pct(s.get("on_time_pct")), "Matched (experimental)"),
             ("Trips retimed in the corrected timetable", f"{s.get('trips_retimed', 0):,}", "Matched (experimental)"),
