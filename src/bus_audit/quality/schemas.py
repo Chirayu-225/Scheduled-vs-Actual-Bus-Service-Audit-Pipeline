@@ -49,7 +49,7 @@ arrivals_schema = DataFrameSchema(
         "matched": Column(bool),
         "trip_id_source": Column(str, Check.isin(["feed", "inferred", "none"])),
     },
-    checks=[Check(lambda df: ~df.duplicated(["run_id", "stop_id"]), error="a run passes the same stop twice")],
+    checks=[Check(lambda df: ~df.duplicated(["run_id", "pattern_idx"]), error="a run passes the same pattern position twice")],
     strict=False,
     coerce=True,
 )

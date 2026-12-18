@@ -1,5 +1,7 @@
 """Trip matching with the feed's own route_id and start_time (hand-built data, runs in milliseconds)."""
 
+from datetime import date
+
 import pandas as pd
 from google.transit import gtfs_realtime_pb2
 
@@ -21,7 +23,7 @@ def _sched(trips: list[tuple[str, str, int]], shape_id: str = "SH") -> pd.DataFr
         for seq, (stop, off) in enumerate(zip(STOPS, OFFSETS, strict=True), start=1):
             rows.append({
                 "service_date": DAY, "trip_id": trip_id, "route_id": route_id, "shape_id": shape_id,
-                "direction_id": "0", "stop_id": stop, "stop_sequence": seq,
+                "direction_id": "0", "stop_id": stop, "stop_key": stop, "stop_sequence": seq,
                 "arrival_s": start_s + off, "departure_s": start_s + off,
                 "sched_arr_ts": BASE + start_s + off, "sched_dep_ts": BASE + start_s + off,
             })
@@ -33,7 +35,7 @@ def _passages(first_obs_s: int, live_route=None, live_start_s=None, live_start_d
     return pd.DataFrame({
         "run_id": "run1", "vehicle_id": "V1", "shape_id": "SH", "route_id": "R_A",
         "tagged_trip_id": tagged, "live_route_id": live_route, "live_start_s": live_start_s,
-        "live_start_date": live_start_date, "stop_id": STOPS, "pattern_idx": [0, 1, 2],
+        "live_start_date": live_start_date, "stop_id": STOPS, "stop_key": STOPS, "pattern_idx": [0, 1, 2],
         "obs_ts": [BASE + first_obs_s + off for off in OFFSETS],
     })
 
@@ -115,3 +117,51 @@ def test_start_time_is_decoded_and_survives_cleaning():
     # bronze written before start_time existed has no such column: cleaning adds it, empty
     old, _ = clean_positions(pd.DataFrame([row]).drop(columns=["start_time"]), Settings())
     assert old["start_time"].isna().all()
+
+
+def test_stop_keys_tell_repeat_visits_apart():
+    from bus_audit.gtfs_static import stop_keys
+    from bus_audit.transform.arrivals import _visit_keys
+
+    ids = ["A", "B", "A", "C", "A", "B"]
+    assert _visit_keys(ids) == ["A", "B", "A#1", "C", "A#2", "B#1"]
+    got = stop_keys(pd.Series(["t1"] * 6 + ["t2"]), pd.Series(ids + ["A"]))
+    assert list(got) == ["A", "B", "A#1", "C", "A#2", "B#1", "A"]  # a new trip starts counting again
+
+
+def test_a_loop_trip_that_visits_a_stop_twice_is_matched_on_both_visits():
+    # shape visits L1 -> L2 -> L1 again. The late trip is 15 min later than the early one.
+    def trip(trip_id, start_s):
+        rows = []
+        for seq, (stop, key, off) in enumerate([("L1", "L1", 0), ("L2", "L2", 300), ("L1", "L1#1", 600)], start=1):
+            t = BASE + start_s + off
+            rows.append({"service_date": DAY, "trip_id": trip_id, "route_id": "R_A", "shape_id": "SH", "direction_id": "0",
+                         "stop_id": stop, "stop_key": key, "stop_sequence": seq, "arrival_s": start_s + off,
+                         "departure_s": start_s + off, "sched_arr_ts": t, "sched_dep_ts": t})
+        return rows
+
+    sched = pd.DataFrame(trip("EARLY", 8 * 3600) + trip("LATE", 8 * 3600 + 900))
+    passages = pd.DataFrame({
+        "run_id": "run1", "vehicle_id": "V1", "shape_id": "SH", "route_id": "R_A", "tagged_trip_id": None,
+        "live_route_id": None, "live_start_s": None, "live_start_date": None,
+        "stop_id": ["L1", "L2", "L1"], "stop_key": ["L1", "L2", "L1#1"], "pattern_idx": [0, 1, 2],
+        "obs_ts": [BASE + 8 * 3600 + 900 + off for off in (0, 300, 600)],
+    })
+    assert _trip(match_runs(passages, sched)) == "LATE"
+
+
+def test_scheduled_times_have_one_row_per_visit(sim_settings):
+    from bus_audit.gtfs_static import StaticGTFS
+
+    settings, _, _ = sim_settings
+    gtfs = StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone)
+    st = gtfs.stop_times.copy()
+    first = st.groupby("trip_id").head(1)
+    extra = first.copy()
+    extra["stop_sequence"] = st["stop_sequence"].max() + 1  # every trip ends where it started
+    extra["arrival_s"] = extra["departure_s"] = st["arrival_s"].max() + 60
+    gtfs.stop_times = pd.concat([st, extra], ignore_index=True)
+    sched = gtfs.scheduled_stop_times([date(2026, 12, 14)])  # the day the simulator ran
+    assert len(sched) > 0
+    assert not sched.duplicated(["service_date", "trip_id", "stop_key"]).any()
+    assert sched["stop_key"].str.contains("#1").any()

@@ -78,6 +78,14 @@ class Pattern:
     stop_dist: np.ndarray  # distance along line, metres, same order as stop_ids
 
 
+def stop_keys(group: pd.Series, stop_id: pd.Series) -> pd.Series:
+    """stop_id for a stop's first visit in a group (trip or run), stop_id#1, stop_id#2 ... for later visits."""
+    visit = pd.DataFrame({"g": group.to_numpy(), "s": stop_id.to_numpy()}).groupby(["g", "s"], sort=False).cumcount()
+    ids = stop_id.astype(str).to_numpy()
+    return pd.Series(np.where(visit.to_numpy() == 0, ids, np.char.add(np.char.add(ids.astype(str), "#"), visit.to_numpy().astype(str))),
+                     index=stop_id.index)
+
+
 def zip_sha256(path: str | Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -273,6 +281,9 @@ class StaticGTFS:
         base = self.stop_times.merge(
             self.trips[["trip_id", "route_id", "service_id", "shape_id", "direction_id"]], on="trip_id"
         )
+        # A trip may call at the same stop_id twice (loops, out-and-back). stop_key tells the visits apart.
+        base = base.sort_values(["trip_id", "stop_sequence"], kind="stable")
+        base["stop_key"] = stop_keys(base["trip_id"], base["stop_id"])
         for day in days:
             active = self.active_service_ids(day)
             df = base[base["service_id"].isin(active)].copy()
@@ -287,6 +298,6 @@ class StaticGTFS:
         return out[
             [
                 "service_date", "trip_id", "route_id", "shape_id", "direction_id", "stop_id",
-                "stop_sequence", "arrival_s", "departure_s", "sched_arr_ts", "sched_dep_ts",
+                "stop_sequence", "stop_key", "arrival_s", "departure_s", "sched_arr_ts", "sched_dep_ts",
             ]
         ]

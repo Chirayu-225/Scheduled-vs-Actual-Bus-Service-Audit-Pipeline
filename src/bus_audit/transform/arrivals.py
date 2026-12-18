@@ -164,11 +164,23 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
     return runs
 
 
+def _visit_keys(stop_ids) -> list[str]:
+    """stop_id for the first visit, stop_id#1, stop_id#2 ... for later visits (same rule as gtfs_static.stop_keys)."""
+    seen: dict[str, int] = {}
+    out = []
+    for s in stop_ids:
+        n = seen.get(s, 0)
+        seen[s] = n + 1
+        out.append(s if n == 0 else f"{s}#{n}")
+    return out
+
+
 def stop_passages(run: Run) -> pd.DataFrame:
     dist = np.maximum.accumulate(run.dist)  # GPS noise can move a bus backwards; buses do not
     xp, first = np.unique(dist, return_index=True)
     fp = run.ts[first].astype(float)
     rows = []
+    keys = _visit_keys(run.pattern.stop_ids)
     for k, (stop_id, s) in enumerate(zip(run.pattern.stop_ids, run.pattern.stop_dist, strict=True)):
         if k == 0 and dist[0] <= s + ORIGIN_TOL_M:
             # origin: use the departure time = last time the bus is still at the first stop
@@ -185,10 +197,10 @@ def stop_passages(run: Run) -> pd.DataFrame:
             t = float(np.interp(s, xp, fp))
         rows.append((run.run_id, run.vehicle_id, run.pattern.shape_id, run.pattern.route_id,
                      run.tagged_trip_id, run.live_route_id, run.live_start_s, run.live_start_date,
-                     stop_id, k, t))
+                     stop_id, keys[k], k, t))
     return pd.DataFrame(rows, columns=["run_id", "vehicle_id", "shape_id", "route_id", "tagged_trip_id",
                                        "live_route_id", "live_start_s", "live_start_date",
-                                       "stop_id", "pattern_idx", "obs_ts"])
+                                       "stop_id", "stop_key", "pattern_idx", "obs_ts"])
 
 
 def service_days(ts: pd.Series, tz: str) -> list[date]:
@@ -241,7 +253,7 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
         s_shape = sched_by_shape.get(shape_id)
         if s_shape is None or s_shape.empty:
             continue
-        mat = s_shape.pivot_table(index=["service_date", "trip_id"], columns="stop_id", values="sched_ts", aggfunc="first")
+        mat = s_shape.pivot_table(index=["service_date", "trip_id"], columns="stop_key", values="sched_ts", aggfunc="first")
         keys = list(mat.index)
         cols = {c: i for i, c in enumerate(mat.columns)}
         values = mat.to_numpy(dtype=float)
@@ -250,8 +262,8 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
         trip_route = firsts["route_id"].to_numpy(dtype=object) if "route_id" in firsts else np.full(len(keys), None, dtype=object)
         trip_start_s = firsts["departure_s"].to_numpy(dtype=float) if "departure_s" in firsts else np.full(len(keys), np.nan)
         for run_id, pr in p_shape.groupby("run_id"):
-            col_idx = [cols[s] for s in pr["stop_id"] if s in cols]
-            obs = np.array([t for s, t in zip(pr["stop_id"], pr["obs_ts"], strict=True) if s in cols])
+            col_idx = [cols[s] for s in pr["stop_key"] if s in cols]
+            obs = np.array([t for s, t in zip(pr["stop_key"], pr["obs_ts"], strict=True) if s in cols])
             if not col_idx:
                 continue
             with np.errstate(all="ignore"):
@@ -292,8 +304,8 @@ def compute_arrivals(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) ->
     matches = match_runs(passages, sched)
     passages = passages.drop(columns=["live_route_id", "live_start_s", "live_start_date"])
     arr = passages.merge(matches, on="run_id", how="left")
-    sched_cols = sched[["service_date", "trip_id", "stop_id", "stop_sequence", "sched_arr_ts", "sched_dep_ts"]]
-    arr = arr.merge(sched_cols, on=["service_date", "trip_id", "stop_id"], how="left")
+    sched_cols = sched[["service_date", "trip_id", "stop_key", "stop_sequence", "sched_arr_ts", "sched_dep_ts"]]
+    arr = arr.merge(sched_cols, on=["service_date", "trip_id", "stop_key"], how="left")
     sched_min = sched.groupby(["service_date", "trip_id"])["stop_sequence"].min().rename("trip_first_seq")
     arr = arr.merge(sched_min, left_on=["service_date", "trip_id"], right_index=True, how="left")
     is_origin = arr["stop_sequence"] == arr["trip_first_seq"]
