@@ -26,48 +26,64 @@ def _live(route: str, starts_min: list[int], matched: bool = True) -> pd.DataFra
                          "last_ts": [BASE + m * 60 + 600 for m in starts_min]})
 
 
-def _arr(seen: list[str]) -> pd.DataFrame:
-    return pd.DataFrame({"service_date": DAY, "trip_id": seen, "matched": True})
-
-
 WINDOW = (BASE, BASE + 24 * 3600)
 
 
 def test_a_missing_trip_on_a_covered_route_is_a_ghost():
-    sched = _sched("R", [100, 110, 120, 130, 140])  # every 10 min
-    live = _live("R", [100, 110, 130, 140])  # nobody at 120
-    g = ghost_trips(_arr(["R_0100", "R_0110", "R_0130", "R_0140"]), sched, live, WINDOW)
-    assert list(g["trip_id"]) == ["R_0120"] and g["confidence"].iloc[0] == "high"
+    sched = _sched("R", [100, 120, 140, 160, 180])  # every 20 min
+    live = _live("R", [100, 120, 160, 180])  # nobody at 140
+    g = ghost_trips(sched, live, WINDOW)
+    assert list(g["trip_id"]) == ["R_0140"] and g["confidence"].iloc[0] == "high"
 
 
 def test_a_route_with_fewer_than_3_live_runs_is_no_coverage_not_ghosts():
-    sched = _sched("R", [100, 110, 120, 130])
-    live = _live("R", [100, 110])
+    sched = _sched("R", [100, 120, 140, 160])
+    live = _live("R", [100, 120])
     assert covered_routes(live) == set()
-    assert ghost_trips(_arr(["R_0100", "R_0110"]), sched, live, WINDOW).empty
+    assert ghost_trips(sched, live, WINDOW).empty
 
 
 def test_trips_outside_the_recorded_time_range_are_not_ghosts():
-    sched = _sched("R", [10, 100, 110, 120, 130, 140, 500])
-    live = _live("R", [100, 110, 130, 140])
-    g = ghost_trips(_arr(["R_0100", "R_0110", "R_0130", "R_0140"]), sched, live, (BASE + 60 * 60, BASE + 200 * 60))
-    assert list(g["trip_id"]) == ["R_0120"]  # 0010 is before and 0500 after the recording
+    sched = _sched("R", [10, 100, 120, 140, 160, 180, 500])
+    live = _live("R", [100, 120, 160, 180])
+    g = ghost_trips(sched, live, (BASE + 60 * 60, BASE + 200 * 60))
+    assert list(g["trip_id"]) == ["R_0140"]  # 0010 is before and 0500 after the recording
 
 
-def test_a_live_run_within_half_a_headway_means_no_ghost():
-    sched = _sched("R", [100, 110, 120, 130, 140])
-    near = _live("R", [100, 110, 130, 140]).assign(matched=True)
-    near = pd.concat([near, _live("R", [123])])  # a bus 3 min from the 120 slot (half a headway is 5 min)
-    assert ghost_trips(_arr(["R_0100", "R_0110", "R_0130", "R_0140"]), sched, near, WINDOW).empty
-    far = pd.concat([_live("R", [100, 110, 130, 140]), _live("R", [126])])  # 6 min away: not within half
-    assert list(ghost_trips(_arr(["R_0100", "R_0110", "R_0130", "R_0140"]), sched, far, WINDOW)["trip_id"]) == ["R_0120"]
+def test_a_live_start_within_the_tolerance_means_no_ghost():
+    sched = _sched("R", [100, 120, 140, 160, 180])  # 20 min headway: the tolerance is 10 min
+    base = _live("R", [100, 120, 160, 180])
+    assert ghost_trips(sched, pd.concat([base, _live("R", [149])]), WINDOW).empty  # 9 min late
+    assert list(ghost_trips(sched, pd.concat([base, _live("R", [151])]), WINDOW)["trip_id"]) == ["R_0140"]  # 11 min
 
 
-def test_a_loosely_matched_run_nearby_makes_the_ghost_medium():
-    sched = _sched("R", [100, 110, 120, 130, 140])
-    live = pd.concat([_live("R", [100, 110, 130, 140]), _live("R", [145], matched=False)])  # unmatched, 25 min away
-    g = ghost_trips(_arr(["R_0100", "R_0110", "R_0130", "R_0140"]), sched, live, WINDOW)
-    assert list(g["trip_id"]) == ["R_0120"] and g["confidence"].iloc[0] == "medium"
+def test_the_tolerance_is_at_least_10_min_even_on_a_busy_route():
+    sched = _sched("R", list(range(100, 131, 3)))  # every 3 min: half a headway is only 1.5 min
+    live = _live("R", [100, 103, 127, 130])
+    # only the slot at 115 is more than 10 min from every live start (12 min from 103 and from 127)
+    assert list(ghost_trips(sched, live, WINDOW)["trip_id"]) == ["R_0115"]
+
+
+def test_a_long_headway_makes_the_ghost_medium():
+    sched = _sched("R", [100, 160, 220, 280, 340])  # hourly
+    live = _live("R", [100, 160, 280, 340])
+    g = ghost_trips(sched, live, WINDOW)
+    assert list(g["trip_id"]) == ["R_0220"] and g["confidence"].iloc[0] == "medium"
+    assert g["tolerance_s"].iloc[0] == 1800  # half the 60 min headway
+
+
+def test_a_trip_starting_while_the_feed_was_not_watched_is_not_a_ghost():
+    sched = _sched("R", [100, 120, 140, 160, 180])
+    live = _live("R", [100, 120, 160, 180])
+    gap = [(BASE + 138 * 60, BASE + 142 * 60)]  # polls missing around the 140 slot
+    assert ghost_trips(sched, live, WINDOW, gap).empty
+    assert list(ghost_trips(sched, live, WINDOW, [(BASE + 50 * 60, BASE + 60 * 60)])["trip_id"]) == ["R_0140"]
+
+
+def test_a_run_of_unknown_start_does_not_suppress_a_ghost():
+    sched = _sched("R", [100, 120, 140, 160, 180])
+    live = pd.concat([_live("R", [100, 120, 160, 180]), _live("R", [140]).assign(ref_ts=np.nan)])
+    assert list(ghost_trips(sched, live, WINDOW)["trip_id"]) == ["R_0140"]
 
 
 def test_coverage_is_counted_per_agency():
@@ -94,14 +110,12 @@ def test_on_time_uses_high_confidence_matches_only():
     assert out["arrivals"].iloc[0] == 2 and out["on_time_pct"].iloc[0] == 50.0  # not 75%: the medium ones are left out
 
 
-def test_ghosts_next_to_an_unmatched_run_are_counted():
-    from bus_audit.analytics.metrics import ghosts_with_unmatched_run
+def test_ghosts_with_a_vehicle_on_the_route_are_counted():
+    from bus_audit.analytics.metrics import vehicle_seen_near
 
-    arr = pd.DataFrame({"run_id": ["u", "u", "m", "m"], "route_id": "R", "obs_ts": [BASE + 6000, BASE + 6600, BASE, BASE + 600],
-                        "matched": [False, False, True, True]})
-    ghosts = pd.DataFrame({"route_id": ["R", "R", "Q"], "sched_start_ts": [BASE + 6300, BASE + 60000, BASE + 6300],
-                           "sched_end_ts": [BASE + 7000, BASE + 61000, BASE + 7000]})
-    assert list(ghosts_with_unmatched_run(ghosts, arr)) == [True, False, False]
+    positions = pd.DataFrame({"route_id": ["R", "R", "Q"], "ts": [BASE + 6000, BASE + 6600, BASE]})
+    ghosts = pd.DataFrame({"route_id": ["R", "R", "Q"], "sched_start_ts": [BASE + 7000, BASE + 60000, BASE + 7000]})
+    assert list(vehicle_seen_near(ghosts, positions)) == [True, False, False]
 
 
 def test_supply_vs_schedule_counts_starts_per_route_and_hour_without_matching():

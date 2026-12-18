@@ -29,10 +29,12 @@ from scipy.stats import theilslopes
 from ..config import Settings
 from ..gtfs_static import Pattern, StaticGTFS, parse_gtfs_time
 from ..quality.schemas import arrivals_schema, validate
+from .blocks import block_ids
 
 log = logging.getLogger(__name__)
 
-BLOCK_GAP_S = 600
+MERGE_REISSUED = True
+MIN_SNAP_FRACTION = 0.8  # share of a block's points that must lie within the snap tolerance of a pattern
 REVERSAL_M = 200.0
 ORIGIN_TOL_M = 25.0
 START_TOL_M = 60.0
@@ -116,10 +118,10 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
     runs: list[Run] = []
     skipped: Counter = Counter()  # why a block of positions did not become a run (logged at the end)
     pos = pos.sort_values(["vehicle_id", "ts"])
+    pos["block"], stats = block_ids(pos, merge=MERGE_REISSUED)
+    log.info("live keys %d, blocks %d, runs after merging reissued trip_ids %d", stats["keys"], stats["blocks"], stats["runs"])
     for vehicle_id, v in pos.groupby("vehicle_id", sort=False):
-        trip_key = v["trip_id"].fillna("")
-        new_block = (trip_key != trip_key.shift()) | (v["ts"].diff() > BLOCK_GAP_S)
-        for _, blk in v.groupby(new_block.cumsum()):
+        for _, blk in v.groupby(v["block"]):
             lat, lon, ts = blk["lat"].to_numpy(), blk["lon"].to_numpy(), blk["ts"].to_numpy()
             tagged = blk["trip_id"].iloc[0]
             live_trip = tagged if isinstance(tagged, str) and tagged else None
@@ -154,7 +156,7 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
                     for p in cands:
                         d, off = _project(gtfs, p, lat[idx], lon[idx])
                         ok = off <= max_off
-                        if ok.mean() < 0.8:
+                        if ok.mean() < MIN_SNAP_FRACTION:
                             continue
                         any_fit = True
                         prog = d[ok][-1] - d[ok][0]

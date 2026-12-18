@@ -12,12 +12,15 @@ import pandas as pd
 
 from ..config import Settings
 from ..gtfs_static import StaticGTFS, parse_gtfs_times
-from ..transform.arrivals import BLOCK_GAP_S, MAX_MATCH_S, service_days, trip_table
+from ..transform.arrivals import MAX_MATCH_S, MERGE_REISSUED, service_days, trip_table
+from ..transform.blocks import block_ids
 from ..transform.clean import read_bronze
 
 MIN_LIVE_RUNS = 3  # a route needs this many live runs in the recording to be audited
 SKIP_END_STOPS = 2  # bunching is not judged at the first and last stops of a pattern (terminal queues, layovers)
 MIN_SCHED_HEADWAY_S = 480  # a route that runs less often than every 8 min cannot bunch in a meaningful way
+GHOST_MIN_TOL_S = 600  # a live start within 10 min of the scheduled start (or half a headway, if more) is the trip
+GHOST_HIGH_HEADWAY_S = 1800  # ghosts on routes with a longer headway are medium: the window is wide
 FEED_RESOLUTION_S = 60  # the feed updates about once a minute: closer passages cannot be told apart
 
 
@@ -32,17 +35,34 @@ def high_confidence(arr: pd.DataFrame) -> pd.DataFrame:
     return arr[arr["matched"] & (arr["match_confidence"] == "high")]
 
 
-def ghosts_with_unmatched_run(ghosts: pd.DataFrame, arr: pd.DataFrame, slack_s: int = 1800) -> pd.Series:
-    """True for a ghost when a run on the same route that was not matched to any trip was on the road within
-    slack_s of the ghost's scheduled period. Such a ghost may be a bus that failed to match, not a missing bus."""
-    runs = arr.groupby("run_id").agg(route_id=("route_id", "first"), t0=("obs_ts", "min"), t1=("obs_ts", "max"),
-                                     matched=("matched", "first"))
-    loose = {r: g for r, g in runs[~runs["matched"]].groupby("route_id")}
+def vehicle_seen_near(ghosts: pd.DataFrame, positions: pd.DataFrame, slack_s: int = 1800) -> pd.Series:
+    """True for a ghost when any live vehicle on its route was seen within slack_s of its scheduled start. Not a
+    test of the ghost rule (that looks at trip starts), but of how many ghosts sit on routes with buses about."""
+    by_route = {r: np.sort(g["ts"].to_numpy()) for r, g in positions.dropna(subset=["route_id"]).groupby("route_id")}
     out = []
     for g in ghosts.itertuples():
-        u = loose.get(g.route_id)
-        out.append(False if u is None else bool(((u["t0"] <= g.sched_end_ts + slack_s) & (u["t1"] >= g.sched_start_ts - slack_s)).any()))
+        ts = by_route.get(g.route_id)
+        if ts is None:
+            out.append(False)
+            continue
+        i = np.searchsorted(ts, g.sched_start_ts - slack_s)
+        out.append(bool(i < len(ts) and ts[i] <= g.sched_start_ts + slack_s))
     return pd.Series(out, index=ghosts.index, dtype=bool)
+
+
+def unobserved_windows(settings: Settings) -> list[tuple[int, int]]:
+    """Stretches of the recording in which the feed was not watched: each degraded poll that was excluded, and each
+    gap of more than two poll intervals between polls that were kept. A trip that starts there cannot be judged."""
+    feed = np.sort(pd.read_parquet(settings.silver_dir / "positions.parquet", columns=["feed_ts"])["feed_ts"].unique())
+    if len(feed) < 2:
+        return []
+    step = float(np.median(np.diff(feed)))
+    out = [(int(a), int(b)) for a, b in zip(feed[:-1], feed[1:], strict=True) if b - a > 2 * step]
+    path = settings.silver_dir / "quality.json"
+    if path.exists():
+        for t in json.loads(path.read_text()).get("degraded_poll_ts", []):
+            out.append((int(t - step), int(t + step)))
+    return sorted(out)
 
 
 def on_time_by_route_hour(arr: pd.DataFrame, settings: Settings) -> pd.DataFrame:
@@ -60,7 +80,7 @@ def on_time_by_route_hour(arr: pd.DataFrame, settings: Settings) -> pd.DataFrame
 
 def live_runs(settings: Settings, gtfs: StaticGTFS, positions: pd.DataFrame | None = None,
               arr: pd.DataFrame | None = None, sched: pd.DataFrame | None = None) -> pd.DataFrame:
-    """Every live run in the recording: a (vehicle, trip_id) key, cut where the vehicle is silent for BLOCK_GAP_S.
+    """Every live run in the recording: a (vehicle, trip_id) key, cut where the vehicle is silent for BLOCK_GAP_S, with reissued trip_ids merged (see blocks.py).
 
     ref_ts is when the run says it starts: the feed's start_time on its start_date; else, for a trip_id that is
     in the static GTFS, that trip's scheduled start; else, for a run matched to a trip by its observed times,
@@ -68,12 +88,11 @@ def live_runs(settings: Settings, gtfs: StaticGTFS, positions: pd.DataFrame | No
     coverage, but cannot say that a scheduled trip was served.
     """
     pos = positions if positions is not None else pd.read_parquet(
-        settings.silver_dir / "positions.parquet", columns=["vehicle_id", "trip_id", "route_id", "ts", "start_time", "start_date"])
+        settings.silver_dir / "positions.parquet",
+        columns=["vehicle_id", "trip_id", "route_id", "ts", "lat", "lon", "start_time", "start_date"])
     pos = pos.sort_values(["vehicle_id", "ts"])
-    trip_key = pos["trip_id"].fillna("")
-    g = pos.groupby("vehicle_id", sort=False)
-    new_block = (trip_key != trip_key.groupby(pos["vehicle_id"]).shift()) | (g["ts"].diff() > BLOCK_GAP_S)
-    pos = pos.assign(block=new_block.cumsum())
+    block, _ = block_ids(pos, merge=MERGE_REISSUED)
+    pos = pos.assign(block=block)
     runs = pos.groupby("block", sort=False).agg(
         vehicle_id=("vehicle_id", "first"), live_trip_id=("trip_id", "first"), route_id=("route_id", "first"),
         first_ts=("ts", "min"), last_ts=("ts", "max"), start_time=("start_time", "first"), start_date=("start_date", "first"),
@@ -176,43 +195,43 @@ def supply_vs_schedule(sched: pd.DataFrame, live: pd.DataFrame, covered: set, wi
     return out
 
 
-def ghost_trips(arr: pd.DataFrame, sched: pd.DataFrame, live: pd.DataFrame, window: tuple[int, int]) -> pd.DataFrame:
-    """Scheduled trips that nobody ran. A trip is a ghost only if
+def ghost_trips(sched: pd.DataFrame, live: pd.DataFrame, window: tuple[int, int],
+                unobserved: list[tuple[int, int]] | None = None) -> pd.DataFrame:
+    """Scheduled trips with no live trip starting near them. Nothing is matched: a trip is a ghost only if
       - its route is covered (at least MIN_LIVE_RUNS live runs in the recording),
       - it lies inside the recorded time range,
-      - no run was matched to it, and
-      - no live run on its route starts within half a scheduled headway of it.
-    confidence is high when, in addition, every run on the route that starts within MAX_MATCH_S (30 min) of the trip
-    is matched with high confidence. An unmatched or loosely matched run there could be the missing bus under a
-    wrong label; then the ghost is medium.
-    A route that runs once a day has no headway; MAX_MATCH_S stands in for it.
+      - it does not start in a stretch the feed was not watched (degraded polls, gaps between polls), and
+      - no live trip on its route starts within max(GHOST_MIN_TOL_S, half its scheduled headway) of its start.
+    A live trip's start is its feed start_time (see live_runs). confidence is high when the headway is at most
+    GHOST_HIGH_HEADWAY_S, since the window is then narrow compared with the gap a missing bus leaves, else medium;
+    a route that runs once a day, with no headway, is medium. Runs of unknown start never suppress a ghost.
     """
     trips = trip_table(sched)
     lo, hi = window
     inside = trips[(trips["start_ts"] >= lo) & (trips["end_ts"] <= hi) & trips["route_id"].isin(covered_routes(live))]
-    seen = set(zip(arr.loc[arr["matched"], "service_date"], arr.loc[arr["matched"], "trip_id"], strict=True))
+    if unobserved:
+        gaps = np.array(unobserved, dtype=float)
+        start = inside["start_ts"].to_numpy(dtype=float)[:, None]
+        inside = inside[~((start >= gaps[:, 0]) & (start <= gaps[:, 1])).any(axis=1)]
     by_route = {r: g for r, g in live.groupby("route_id")}
     rows = []
     for t in inside.itertuples():
-        if (t.service_date, t.trip_id) in seen:
-            continue
-        headway = t.headway_s if not np.isnan(t.headway_s) else 2 * MAX_MATCH_S
+        known = not np.isnan(t.headway_s)
+        headway = t.headway_s if known else 2 * MAX_MATCH_S
+        tol = max(GHOST_MIN_TOL_S, headway / 2)
         g = by_route.get(t.route_id)
         near = np.inf
-        ambiguous = False
         if g is not None:
             # a run snapped to the opposite direction of a route that has both directions does not count
             wrong_way = g["direction_id"].notna() & (g["direction_id"].astype(str) != str(t.direction_id))
             ref = g.loc[~wrong_way, "ref_ts"].dropna().to_numpy(dtype=float)
             near = float(np.abs(ref - t.start_ts).min()) if len(ref) else np.inf
-            loose = g.loc[~wrong_way & ~g["matched"]]  # "matched" here means matched with high confidence
-            known = loose["ref_ts"].notna()
-            ambiguous = bool((np.abs(loose.loc[known, "ref_ts"] - t.start_ts) <= MAX_MATCH_S).any())
-        if near > headway / 2:
+        if near > tol:
             rows.append({"service_date": t.service_date, "trip_id": t.trip_id, "route_id": t.route_id, "shape_id": t.shape_id,
-                         "sched_start_ts": t.start_ts, "sched_end_ts": t.end_ts, "headway_s": headway,
-                         "nearest_live_run_s": near, "confidence": "medium" if ambiguous else "high"})
-    cols = ["service_date", "trip_id", "route_id", "shape_id", "sched_start_ts", "sched_end_ts", "headway_s",
+                         "sched_start_ts": t.start_ts, "sched_end_ts": t.end_ts, "headway_s": headway, "tolerance_s": tol,
+                         "nearest_live_run_s": near,
+                         "confidence": "high" if known and headway <= GHOST_HIGH_HEADWAY_S else "medium"})
+    cols = ["service_date", "trip_id", "route_id", "shape_id", "sched_start_ts", "sched_end_ts", "headway_s", "tolerance_s",
             "nearest_live_run_s", "confidence"]
     return pd.DataFrame(rows, columns=cols).sort_values("sched_start_ts").reset_index(drop=True)
 
@@ -362,12 +381,14 @@ def run_metrics(settings: Settings, gtfs: StaticGTFS | None = None) -> dict:
     window = recorded_window(settings)
     live = live_runs(settings, gtfs, arr=arr, sched=sched)
     covered = covered_routes(live)
-    ghosts = ghost_trips(arr, sched, live, window)
+    gaps = unobserved_windows(settings)
+    ghosts = ghost_trips(sched, live, window, gaps)
     coverage = coverage_by_agency(sched, gtfs.routes, covered, window)
     supply = supply_vs_schedule(sched, live, covered, window, settings.timezone)
     events, incidents = bunching(arr, sched, settings)
     seg, trip_drift = segment_drift(arr, settings)
     health = feed_health(settings)
+    positions = pd.read_parquet(settings.silver_dir / "positions.parquet", columns=["route_id", "ts"])
 
     for name, df in {
         "on_time_route_hour": ontime, "ghost_trips": ghosts, "coverage_by_agency": coverage, "supply_vs_schedule": supply, "bunching_events": events,
@@ -404,7 +425,8 @@ def run_metrics(settings: Settings, gtfs: StaticGTFS | None = None) -> dict:
         "live_per_scheduled": round(float(supply["live_starts"].sum() / max(supply["scheduled_starts"].sum(), 1)), 2),
         "coverage_by_agency": coverage.to_dict("records"),
         "ghosts_by_confidence": ghosts["confidence"].value_counts().to_dict(),
-        "ghosts_with_unmatched_same_route_run": int(ghosts_with_unmatched_run(ghosts, arr).sum()),
+        "ghosts_with_vehicle_on_route_30min": int(vehicle_seen_near(ghosts, positions).sum()),
+        "unobserved_windows": len(gaps),
         "trip_id_from_feed_pct": round(100 * float((arr["trip_id_source"] == "feed").mean()), 1),
         "on_time_pct": round(100 * float(on_time.mean()), 1) if len(m) else None,
         "ghost_trips": int(len(ghosts)),

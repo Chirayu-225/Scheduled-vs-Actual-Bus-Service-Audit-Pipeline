@@ -41,6 +41,7 @@ HEADWAY_S = 600
 SERVICE_START_S = 5 * 3600 + 30 * 60
 SERVICE_END_S = 23 * 3600
 LAYOVER_S = 240
+GHOST_TOL_S = 600  # the analytics ignore a ghost when a live trip starts within 10 min of it
 
 
 @dataclass
@@ -52,6 +53,7 @@ class RouteSpec:
     # (from_hour, to_hour, factor): real running time = scheduled * factor
     factors: list[tuple[int, int, float]] = field(default_factory=list)
     base_factor: float = 1.0
+    headway_s: int = HEADWAY_S  # a ghost can only be seen on a route whose headway exceeds the 10 min ghost tolerance
 
     def factor_at(self, hour: int) -> float:
         for lo, hi, f in self.factors:
@@ -62,8 +64,8 @@ class RouteSpec:
 
 DEFAULT_ROUTES = [
     RouteSpec("R1", "101", (-3000, -2500), 35, factors=[(17, 20, 1.5)], base_factor=1.05),
-    RouteSpec("R2", "202", (2500, -3000), 110, base_factor=1.0),
-    RouteSpec("R3", "303", (-2000, 2500), -20, base_factor=0.85),
+    RouteSpec("R2", "202", (2500, -3000), 110, base_factor=1.0, headway_s=1200),
+    RouteSpec("R3", "303", (-2000, 2500), -20, base_factor=0.85, headway_s=1200),
 ]
 
 
@@ -144,7 +146,7 @@ def simulate(
                 shapes_rows.append({"shape_id": shape_id, "shape_pt_lat": round(float(a), 6),
                                     "shape_pt_lon": round(float(b), 6), "shape_pt_sequence": i})
             patterns[shape_id] = {"line": line, "stop_d": stop_d, "stop_ids": stop_ids, "spec": spec, "direction": direction}
-            for start in range(SERVICE_START_S, SERVICE_END_S + 1, HEADWAY_S):
+            for start in range(SERVICE_START_S, SERVICE_END_S + 1, spec.headway_s):
                 trip_id = f"{shape_id}_{format_gtfs_time(start).replace(':', '')[:4]}"
                 trips_rows.append({"route_id": spec.route_id, "service_id": "DAILY", "trip_id": trip_id,
                                    "direction_id": direction, "shape_id": shape_id})
@@ -166,7 +168,8 @@ def simulate(
     sim_trips = trips[in_window].copy()
 
     full_window = trips["start_s"].between(win_lo + 900, win_hi - 3600)
-    ghost = set(sim_trips.loc[full_window[in_window] & (rng.random(len(sim_trips)) < ghost_rate), "trip_id"])
+    ghostable = sim_trips["shape_id"].map(lambda sh: patterns[sh]["spec"].headway_s > GHOST_TOL_S)
+    ghost = set(sim_trips.loc[full_window[in_window] & ghostable & (rng.random(len(sim_trips)) < ghost_rate), "trip_id"])
     # a late trip only bunches when the next trip of the same pattern runs
     late: set[str] = set()
     for _, grp in sim_trips[full_window[in_window]].groupby("shape_id"):
@@ -190,7 +193,7 @@ def simulate(
             veh = {"id": f"DL1PC{1000 + len(vehicles)}", "next_shape": trip["shape_id"], "free_at": -1, "trips": [],
                    "tagged": bool(rng.random() < trip_id_rate)}
             vehicles.append(veh)
-        start = sched_start + (510 if trip["trip_id"] in late else int(rng.integers(-30, 60)))
+        start = sched_start + (spec.headway_s - 90 if trip["trip_id"] in late else int(rng.integers(-30, 60)))
         start = max(start, int(veh["free_at"]) + 60)
         t_knots, d_knots = [start], [0.0]
         t = start
