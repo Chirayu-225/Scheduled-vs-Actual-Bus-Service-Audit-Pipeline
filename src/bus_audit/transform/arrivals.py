@@ -23,7 +23,7 @@ import pandas as pd
 import shapely
 
 from ..config import Settings
-from ..gtfs_static import Pattern, StaticGTFS
+from ..gtfs_static import Pattern, StaticGTFS, parse_gtfs_time
 from ..quality.schemas import arrivals_schema, validate
 
 BLOCK_GAP_S = 600
@@ -46,6 +46,17 @@ class Run:
     dist: np.ndarray
     lat: np.ndarray
     lon: np.ndarray
+    # what the feed says about the trip (may be wrong or missing); used to narrow trip matching
+    live_route_id: str | None = None
+    live_start_s: float | None = None  # trip start_time, seconds after midnight of the service day
+    live_start_date: str | None = None  # YYYYMMDD
+
+
+def _first_value(blk: pd.DataFrame, col: str):
+    if col not in blk:
+        return None
+    vals = blk[col].dropna()
+    return vals.iloc[0] if len(vals) else None
 
 
 def _project(gtfs: StaticGTFS, pattern: Pattern, lat: np.ndarray, lon: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -97,6 +108,12 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
         for _, blk in v.groupby(new_block.cumsum()):
             lat, lon, ts = blk["lat"].to_numpy(), blk["lon"].to_numpy(), blk["ts"].to_numpy()
             tagged = blk["trip_id"].iloc[0]
+            live_route = _first_value(blk, "route_id")
+            live_start = _first_value(blk, "start_time")
+            live_start_s = parse_gtfs_time(live_start) if live_start else None
+            if live_start_s is not None and np.isnan(live_start_s):
+                live_start_s = None
+            live_start_date = _first_value(blk, "start_date")
             if isinstance(tagged, str) and tagged in trip_shape and trip_shape[tagged] in gtfs.patterns:
                 pieces = [(np.arange(len(blk)), gtfs.patterns[trip_shape[tagged]])]
             else:
@@ -139,6 +156,9 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
                         dist=d[ok],
                         lat=lat[idx][ok],
                         lon=lon[idx][ok],
+                        live_route_id=live_route,
+                        live_start_s=live_start_s,
+                        live_start_date=live_start_date,
                     )
                 )
     return runs
@@ -164,8 +184,10 @@ def stop_passages(run: Run) -> pd.DataFrame:
         else:
             t = float(np.interp(s, xp, fp))
         rows.append((run.run_id, run.vehicle_id, run.pattern.shape_id, run.pattern.route_id,
-                     run.tagged_trip_id, stop_id, k, t))
+                     run.tagged_trip_id, run.live_route_id, run.live_start_s, run.live_start_date,
+                     stop_id, k, t))
     return pd.DataFrame(rows, columns=["run_id", "vehicle_id", "shape_id", "route_id", "tagged_trip_id",
+                                       "live_route_id", "live_start_s", "live_start_date",
                                        "stop_id", "pattern_idx", "obs_ts"])
 
 
@@ -176,20 +198,57 @@ def service_days(ts: pd.Series, tz: str) -> list[date]:
     return sorted(days)
 
 
+def _trip_prior(keys: list, trip_route: np.ndarray, trip_start_s: np.ndarray, pr: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Use the feed's own route_id and trip start_time to narrow the trips a run may match.
+
+    Returns (allowed, penalty_s). Each step is skipped when it would leave no trip, so a wrong or
+    missing value never blocks a match; the run then falls back to matching on observed times alone.
+      1. same route_id as the feed says;
+      2. scheduled first departure within MAX_MATCH_S of the feed's start_time (on the feed's
+         start_date, when it gives one).
+    penalty_s = |scheduled first departure - feed start_time|. It is added to the cost when ranking
+    trips, so that between two trips that fit the observed times, the one that starts nearest to
+    the feed's start_time wins. It is 0 when the feed gives no start_time.
+    """
+    allowed = np.ones(len(keys), dtype=bool)
+    penalty = np.zeros(len(keys))
+    live_route = pr["live_route_id"].iloc[0] if "live_route_id" in pr else None
+    if isinstance(live_route, str):
+        same_route = trip_route == live_route
+        if same_route.any():
+            allowed = same_route
+    start_s = pr["live_start_s"].iloc[0] if "live_start_s" in pr else None
+    if start_s is not None and not pd.isna(start_s):
+        near = np.abs(trip_start_s - float(start_s)) <= MAX_MATCH_S
+        start_date = pr["live_start_date"].iloc[0] if "live_start_date" in pr else None
+        if isinstance(start_date, str):
+            near &= np.array([k[0].replace("-", "") == start_date for k in keys])
+        if (allowed & near).any():
+            allowed = allowed & near
+        penalty = np.nan_to_num(np.abs(trip_start_s - float(start_s)), nan=0.0)
+    return allowed, penalty
+
+
 def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
     """Return run_id -> (trip_id, service_date, score_s)."""
     sched = sched.copy()
-    sched["sched_ts"] = np.where(sched["stop_sequence"] == sched.groupby(["service_date", "trip_id"])["stop_sequence"].transform("min"),
-                                 sched["sched_dep_ts"], sched["sched_arr_ts"])
+    first_seq = sched.groupby(["service_date", "trip_id"])["stop_sequence"].transform("min")
+    is_first = sched["stop_sequence"] == first_seq
+    sched["sched_ts"] = np.where(is_first, sched["sched_dep_ts"], sched["sched_arr_ts"])
+    sched_by_shape = {k: g for k, g in sched.groupby("shape_id")}  # group once, not once per shape
     candidates = []
     for shape_id, p_shape in passages.groupby("shape_id"):
-        s_shape = sched[sched["shape_id"] == shape_id]
-        if s_shape.empty:
+        s_shape = sched_by_shape.get(shape_id)
+        if s_shape is None or s_shape.empty:
             continue
         mat = s_shape.pivot_table(index=["service_date", "trip_id"], columns="stop_id", values="sched_ts", aggfunc="first")
         keys = list(mat.index)
         cols = {c: i for i, c in enumerate(mat.columns)}
         values = mat.to_numpy(dtype=float)
+        firsts = s_shape[s_shape["stop_sequence"] == s_shape.groupby(["service_date", "trip_id"])["stop_sequence"].transform("min")]
+        firsts = firsts.drop_duplicates(["service_date", "trip_id"]).set_index(["service_date", "trip_id"]).reindex(mat.index)
+        trip_route = firsts["route_id"].to_numpy(dtype=object) if "route_id" in firsts else np.full(len(keys), None, dtype=object)
+        trip_start_s = firsts["departure_s"].to_numpy(dtype=float) if "departure_s" in firsts else np.full(len(keys), np.nan)
         for run_id, pr in p_shape.groupby("run_id"):
             col_idx = [cols[s] for s in pr["stop_id"] if s in cols]
             obs = np.array([t for s, t in zip(pr["stop_id"], pr["obs_ts"], strict=True) if s in cols])
@@ -207,10 +266,11 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
                     i = min(opts, key=lambda j: diff[j])
                     candidates.append((-1.0, run_id, keys[i], float(diff[i])))  # forced: priority first
                 continue
-            order = np.argsort(diff)[:4]
-            for i in order:
-                if not np.isnan(diff[i]) and diff[i] <= MAX_MATCH_S:
-                    candidates.append((float(diff[i]), run_id, keys[i], float(diff[i])))
+            allowed, penalty = _trip_prior(keys, trip_route, trip_start_s, pr)
+            rank = np.where(allowed, diff + penalty, np.nan)
+            for i in np.argsort(rank)[:4]:  # NaN sorts last
+                if not np.isnan(rank[i]) and diff[i] <= MAX_MATCH_S:
+                    candidates.append((float(rank[i]), run_id, keys[i], float(diff[i])))
     candidates.sort(key=lambda c: c[0])
     used_runs, used_trips, out = set(), set(), []
     for _, run_id, key, score in candidates:
@@ -230,6 +290,7 @@ def compute_arrivals(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) ->
     days = service_days(pos["ts"], settings.timezone)
     sched = gtfs.scheduled_stop_times(days)
     matches = match_runs(passages, sched)
+    passages = passages.drop(columns=["live_route_id", "live_start_s", "live_start_date"])
     arr = passages.merge(matches, on="run_id", how="left")
     sched_cols = sched[["service_date", "trip_id", "stop_id", "stop_sequence", "sched_arr_ts", "sched_dep_ts"]]
     arr = arr.merge(sched_cols, on=["service_date", "trip_id", "stop_id"], how="left")

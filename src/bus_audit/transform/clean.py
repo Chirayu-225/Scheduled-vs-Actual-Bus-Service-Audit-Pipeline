@@ -58,8 +58,11 @@ def clean_positions(raw: pd.DataFrame, settings: Settings) -> tuple[pd.DataFrame
 
     df, n_jumps = _remove_jumps(df, settings.max_speed_kmh)
     stats["gps_jumps_removed"] = n_jumps
-    df["trip_id"] = df["trip_id"].replace("", None)
-    df["route_id"] = df["route_id"].replace("", None)
+    for col in ("start_date", "start_time"):  # older bronze files have no start_time
+        if col not in df:
+            df[col] = None
+    for col in ("trip_id", "route_id", "start_date", "start_time"):
+        df[col] = df[col].replace("", None)
     stats["silver_rows"] = int(len(df))
     stats["vehicles"] = int(df["vehicle_id"].nunique())
     return df, stats

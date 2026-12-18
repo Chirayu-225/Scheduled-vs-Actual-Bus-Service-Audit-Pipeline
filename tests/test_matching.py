@@ -1,0 +1,117 @@
+"""Trip matching with the feed's own route_id and start_time (hand-built data, runs in milliseconds)."""
+
+import pandas as pd
+from google.transit import gtfs_realtime_pb2
+
+from bus_audit.config import Settings
+from bus_audit.ingest.decode import feed_to_rows
+from bus_audit.transform.arrivals import match_runs
+from bus_audit.transform.clean import clean_positions
+
+BASE = 1_800_000_000  # epoch seconds of midnight on the service day (any value works)
+DAY = "2026-12-18"
+STOPS = ["S1", "S2", "S3"]
+OFFSETS = [0, 300, 600]
+
+
+def _sched(trips: list[tuple[str, str, int]], shape_id: str = "SH") -> pd.DataFrame:
+    """trips = [(trip_id, route_id, first_departure_seconds)]. All trips share one shape."""
+    rows = []
+    for trip_id, route_id, start_s in trips:
+        for seq, (stop, off) in enumerate(zip(STOPS, OFFSETS, strict=True), start=1):
+            rows.append({
+                "service_date": DAY, "trip_id": trip_id, "route_id": route_id, "shape_id": shape_id,
+                "direction_id": "0", "stop_id": stop, "stop_sequence": seq,
+                "arrival_s": start_s + off, "departure_s": start_s + off,
+                "sched_arr_ts": BASE + start_s + off, "sched_dep_ts": BASE + start_s + off,
+            })
+    return pd.DataFrame(rows)
+
+
+def _passages(first_obs_s: int, live_route=None, live_start_s=None, live_start_date=None, tagged=None) -> pd.DataFrame:
+    """One run of one bus that passes S1, S2, S3 starting at first_obs_s (seconds after midnight)."""
+    return pd.DataFrame({
+        "run_id": "run1", "vehicle_id": "V1", "shape_id": "SH", "route_id": "R_A",
+        "tagged_trip_id": tagged, "live_route_id": live_route, "live_start_s": live_start_s,
+        "live_start_date": live_start_date, "stop_id": STOPS, "pattern_idx": [0, 1, 2],
+        "obs_ts": [BASE + first_obs_s + off for off in OFFSETS],
+    })
+
+
+def _trip(matches: pd.DataFrame):
+    return matches["trip_id"].iloc[0] if len(matches) else None
+
+
+def test_start_time_chooses_between_trips_that_fit_equally():
+    # trips 4 min apart; the bus passes 2 min after the first and 2 min before the second
+    sched = _sched([("T0800", "R_A", 8 * 3600), ("T0804", "R_A", 8 * 3600 + 240)])
+    obs = 8 * 3600 + 120
+    assert _trip(match_runs(_passages(obs, live_route="R_A", live_start_s=8 * 3600 + 240), sched)) == "T0804"
+    assert _trip(match_runs(_passages(obs, live_route="R_A", live_start_s=8 * 3600), sched)) == "T0800"
+
+
+def test_route_id_restricts_candidates():
+    # two routes use the same shape and run 2 min apart: the observed times fit both
+    sched = _sched([("A_0800", "R_A", 8 * 3600), ("B_0802", "R_B", 8 * 3600 + 120)])
+    obs = 8 * 3600 + 60
+    assert _trip(match_runs(_passages(obs, live_route="R_A"), sched)) == "A_0800"
+    assert _trip(match_runs(_passages(obs, live_route="R_B"), sched)) == "B_0802"
+
+
+def test_unknown_route_falls_back_to_observed_times():
+    sched = _sched([("A_0800", "R_A", 8 * 3600), ("A_0900", "R_A", 9 * 3600)])
+    m = match_runs(_passages(8 * 3600 + 30, live_route="NOT_IN_STATIC"), sched)
+    assert _trip(m) == "A_0800"
+
+
+def test_start_time_far_from_every_trip_falls_back_to_observed_times():
+    sched = _sched([("A_0800", "R_A", 8 * 3600), ("A_0900", "R_A", 9 * 3600)])
+    m = match_runs(_passages(8 * 3600 + 30, live_route="R_A", live_start_s=20 * 3600), sched)
+    assert _trip(m) == "A_0800"
+
+
+def test_missing_live_fields_behave_as_before():
+    sched = _sched([("A_0800", "R_A", 8 * 3600), ("A_0900", "R_A", 9 * 3600)])
+    assert _trip(match_runs(_passages(9 * 3600 + 60), sched)) == "A_0900"
+    # a passages table from an older run, without the live_* columns at all
+    old = _passages(9 * 3600 + 60).drop(columns=["live_route_id", "live_start_s", "live_start_date"])
+    assert _trip(match_runs(old, sched)) == "A_0900"
+
+
+def test_start_date_must_agree_when_given():
+    sched = pd.concat([_sched([("A_0800", "R_A", 8 * 3600)]),
+                       _sched([("A_0800", "R_A", 8 * 3600)]).assign(service_date="2026-12-17",
+                                                                     sched_arr_ts=lambda d: d.sched_arr_ts - 86400,
+                                                                     sched_dep_ts=lambda d: d.sched_dep_ts - 86400)])
+    m = match_runs(_passages(8 * 3600 + 30, live_route="R_A", live_start_s=8 * 3600, live_start_date="20261218"), sched)
+    assert m["service_date"].iloc[0] == DAY
+
+
+def test_trip_id_from_feed_is_still_forced():
+    sched = _sched([("A_0800", "R_A", 8 * 3600), ("A_0900", "R_A", 9 * 3600)])
+    m = match_runs(_passages(8 * 3600, live_route="R_A", live_start_s=8 * 3600, tagged="A_0900"), sched)
+    assert _trip(m) == "A_0900"
+
+
+def test_start_time_is_decoded_and_survives_cleaning():
+    feed = gtfs_realtime_pb2.FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    feed.header.timestamp = 1_700_000_000
+    ent = feed.entity.add()
+    ent.id = "e1"
+    ent.vehicle.vehicle.id = "V1"
+    ent.vehicle.trip.trip_id = "2114_09_36_637"
+    ent.vehicle.trip.route_id = "2114"
+    ent.vehicle.trip.start_time = "09:36:17"
+    ent.vehicle.trip.start_date = "20261218"
+    ent.vehicle.trip.schedule_relationship = gtfs_realtime_pb2.TripDescriptor.ADDED
+    ent.vehicle.position.latitude = 28.61
+    ent.vehicle.position.longitude = 77.21
+    ent.vehicle.timestamp = 1_700_000_000 - 5
+    row = feed_to_rows(feed.SerializeToString())[0]
+    assert row["start_time"] == "09:36:17"
+    df, _ = clean_positions(pd.DataFrame([row]), Settings())
+    assert df["start_time"].iloc[0] == "09:36:17"
+    # bronze written before start_time existed has no such column: cleaning adds it, empty
+    old, _ = clean_positions(pd.DataFrame([row]).drop(columns=["start_time"]), Settings())
+    assert old["start_time"].isna().all()

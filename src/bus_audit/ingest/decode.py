@@ -9,7 +9,7 @@ from pathlib import Path
 from google.transit import gtfs_realtime_pb2
 
 BRONZE_COLUMNS = [
-    "feed_ts", "entity_id", "vehicle_id", "trip_id", "route_id", "start_date",
+    "feed_ts", "entity_id", "vehicle_id", "trip_id", "route_id", "start_date", "start_time",
     "lat", "lon", "bearing", "speed", "ts",
 ]
 
@@ -35,6 +35,7 @@ def feed_to_rows(payload: bytes) -> list[dict]:
                 "trip_id": vp.trip.trip_id or None,
                 "route_id": vp.trip.route_id or None,
                 "start_date": vp.trip.start_date or None,
+                "start_time": vp.trip.start_time or None,
                 "lat": float(vp.position.latitude),
                 "lon": float(vp.position.longitude),
                 "bearing": float(vp.position.bearing) if vp.position.HasField("bearing") else None,
