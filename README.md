@@ -73,7 +73,8 @@ GPS noise, duplicates, silent buses and missing trip ids. The tests check that t
 ## Real data
 
 1. Register at [delhi.transportstack.in](https://delhi.transportstack.in) for an API key, download the static GTFS, and save it as `data/static/gtfs.zip`.
-   Set the feed address the portal gives you in `BUS_AUDIT_RT_URL`.
+   The feed address is already the default (`BUS_AUDIT_RT_URL` in `.env.example`):
+   `https://dts-backend.transportstack.in/api/dataset/otd/get-file?agency=delhi-buses&category=realtime_gtfs&filename=VehiclePositions.pb`
 2. Copy `.env.example` to `.env` and put the key in `BUS_AUDIT_API_KEY`. The key is sent in the `x-api-key` header, never in the URL, and is removed from logs.
 3. Record for a few hours or days. This polls every 30 s, retries with backoff, skips bad responses, logs one line per poll and rotates the log:
    ```powershell

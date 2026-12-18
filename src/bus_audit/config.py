@@ -33,10 +33,12 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: Path(_env("BUS_AUDIT_DATA_DIR", "data")))
     timezone: str = field(default_factory=lambda: _env("BUS_AUDIT_TZ", "Asia/Kolkata"))
 
-    # Live feed (Delhi Open Transit Data). Register at https://otd.delhi.gov.in to get a key.
+    # Live feed: Delhi Transport Stack, vehicle positions of the Delhi buses. The URL carries no key; the key goes
+    # in the x-api-key header (BUS_AUDIT_API_KEY). Register at https://delhi.transportstack.in to get one.
     realtime_url: str = field(
         default_factory=lambda: _env(
-            "BUS_AUDIT_RT_URL", "https://otd.delhi.gov.in/api/realtime/VehiclePositions.pb"
+            "BUS_AUDIT_RT_URL",
+            "https://dts-backend.transportstack.in/api/dataset/otd/get-file?agency=delhi-buses&category=realtime_gtfs&filename=VehiclePositions.pb",
         )
     )
     api_key: str = field(default_factory=lambda: _env("BUS_AUDIT_API_KEY", ""))
