@@ -25,8 +25,28 @@ def _local_hour(ts: pd.Series, tz: str) -> pd.Series:
     return pd.to_datetime(ts, unit="s", utc=True).dt.tz_convert(ZoneInfo(tz)).dt.hour
 
 
+def high_confidence(arr: pd.DataFrame) -> pd.DataFrame:
+    """Arrivals of runs matched to a trip with high confidence. On-time and late figures use only these."""
+    if "match_confidence" not in arr:  # gold written before confidence existed
+        return arr[arr["matched"]]
+    return arr[arr["matched"] & (arr["match_confidence"] == "high")]
+
+
+def ghosts_with_unmatched_run(ghosts: pd.DataFrame, arr: pd.DataFrame, slack_s: int = 1800) -> pd.Series:
+    """True for a ghost when a run on the same route that was not matched to any trip was on the road within
+    slack_s of the ghost's scheduled period. Such a ghost may be a bus that failed to match, not a missing bus."""
+    runs = arr.groupby("run_id").agg(route_id=("route_id", "first"), t0=("obs_ts", "min"), t1=("obs_ts", "max"),
+                                     matched=("matched", "first"))
+    loose = {r: g for r, g in runs[~runs["matched"]].groupby("route_id")}
+    out = []
+    for g in ghosts.itertuples():
+        u = loose.get(g.route_id)
+        out.append(False if u is None else bool(((u["t0"] <= g.sched_end_ts + slack_s) & (u["t1"] >= g.sched_start_ts - slack_s)).any()))
+    return pd.Series(out, index=ghosts.index, dtype=bool)
+
+
 def on_time_by_route_hour(arr: pd.DataFrame, settings: Settings) -> pd.DataFrame:
-    m = arr[arr["matched"]].copy()
+    m = high_confidence(arr).copy()
     m["hour"] = _local_hour(m["sched_ts"], settings.timezone)
     m["on_time"] = m["delay_s"].between(settings.on_time_early_s, settings.on_time_late_s)
     out = m.groupby(["route_id", "hour"]).agg(
@@ -297,6 +317,23 @@ def _headline(trip_drift: pd.DataFrame, gtfs: StaticGTFS, min_trips: int) -> dic
     }
 
 
+def run_breakdown(arr: pd.DataFrame, live: pd.DataFrame) -> dict:
+    """Live trip_ids against runs, and how the runs were matched."""
+    r = arr.groupby("run_id").agg(live_trip_id=("live_trip_id", "first") if "live_trip_id" in arr else ("run_id", "first"),
+                                  confidence=("match_confidence", "first") if "match_confidence" in arr else ("matched", "first"),
+                                  status=("match_status", "first") if "match_status" in arr else ("matched", "first"),
+                                  basis=("match_basis", "first") if "match_basis" in arr else ("matched", "first"))
+    out = {
+        "live_runs": int(len(live)),
+        "live_trip_ids": int(live["live_trip_id"].nunique()),
+        "runs_built": int(len(r)),
+        "runs_by_confidence": r["confidence"].fillna("unmatched").value_counts().to_dict(),
+        "runs_by_status": r["status"].value_counts().to_dict(),
+        "runs_by_basis": r["basis"].fillna("none").value_counts().to_dict(),
+    }
+    return {k: (v if not isinstance(v, dict) else {str(a): int(b) for a, b in v.items()}) for k, v in out.items()}
+
+
 def run_metrics(settings: Settings, gtfs: StaticGTFS | None = None) -> dict:
     gtfs = gtfs or StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone, cache_dir=settings.cache_dir)
     arr = pd.read_parquet(settings.gold_dir / "stop_arrivals.parquet")
@@ -319,7 +356,7 @@ def run_metrics(settings: Settings, gtfs: StaticGTFS | None = None) -> dict:
     }.items():
         df.to_parquet(gold / f"{name}.parquet", index=False)
 
-    m = arr[arr["matched"]]
+    m = high_confidence(arr)
     on_time = m["delay_s"].between(settings.on_time_early_s, settings.on_time_late_s)
     scorecard = []
     for route_id, r in m.groupby("route_id"):
@@ -339,7 +376,13 @@ def run_metrics(settings: Settings, gtfs: StaticGTFS | None = None) -> dict:
         "window_end_ts": int(arr["obs_ts"].max()),
         "arrivals": int(len(arr)),
         "runs": int(arr["run_id"].nunique()),
-        "runs_matched": int(m["run_id"].nunique()),
+        "runs_matched": int(arr.loc[arr["matched"], "run_id"].nunique()),
+        "runs_high_confidence": int(m["run_id"].nunique()),
+        **run_breakdown(arr, live),
+        "routes_covered": len(covered),
+        "coverage_by_agency": coverage.to_dict("records"),
+        "ghosts_by_confidence": ghosts["confidence"].value_counts().to_dict(),
+        "ghosts_with_unmatched_same_route_run": int(ghosts_with_unmatched_run(ghosts, arr).sum()),
         "trip_id_from_feed_pct": round(100 * float((arr["trip_id_source"] == "feed").mean()), 1),
         "on_time_pct": round(100 * float(on_time.mean()), 1) if len(m) else None,
         "ghost_trips": int(len(ghosts)),

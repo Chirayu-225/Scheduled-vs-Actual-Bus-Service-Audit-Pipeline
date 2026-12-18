@@ -77,3 +77,28 @@ def test_coverage_is_counted_per_agency():
     assert out.loc["DTC", ["trips_in_window", "covered_trips", "uncovered_trips"]].tolist() == [5, 3, 2]
     assert out.loc["DIMTS", ["trips_in_window", "covered_trips", "uncovered_trips"]].tolist() == [4, 4, 0]
     assert np.isclose(out["trips_in_window"].sum(), 9)
+
+
+def test_on_time_uses_high_confidence_matches_only():
+    from bus_audit.analytics.metrics import on_time_by_route_hour
+    from bus_audit.config import Settings
+
+    base = {"route_id": "R", "matched": True, "sched_ts": BASE + 9 * 3600}
+    arr = pd.DataFrame([
+        {**base, "run_id": "a", "match_confidence": "high", "delay_s": 30.0},
+        {**base, "run_id": "b", "match_confidence": "high", "delay_s": 600.0},
+        {**base, "run_id": "c", "match_confidence": "medium", "delay_s": 0.0},
+        {**base, "run_id": "d", "match_confidence": "medium", "delay_s": 10.0},
+    ])
+    out = on_time_by_route_hour(arr, Settings())
+    assert out["arrivals"].iloc[0] == 2 and out["on_time_pct"].iloc[0] == 50.0  # not 75%: the medium ones are left out
+
+
+def test_ghosts_next_to_an_unmatched_run_are_counted():
+    from bus_audit.analytics.metrics import ghosts_with_unmatched_run
+
+    arr = pd.DataFrame({"run_id": ["u", "u", "m", "m"], "route_id": "R", "obs_ts": [BASE + 6000, BASE + 6600, BASE, BASE + 600],
+                        "matched": [False, False, True, True]})
+    ghosts = pd.DataFrame({"route_id": ["R", "R", "Q"], "sched_start_ts": [BASE + 6300, BASE + 60000, BASE + 6300],
+                           "sched_end_ts": [BASE + 7000, BASE + 61000, BASE + 7000]})
+    assert list(ghosts_with_unmatched_run(ghosts, arr)) == [True, False, False]
