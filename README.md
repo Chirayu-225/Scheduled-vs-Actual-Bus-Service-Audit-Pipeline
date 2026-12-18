@@ -6,7 +6,7 @@ It also writes a corrected GTFS zip that uses the observed running times.
 
 ![Overview: one sentence, three cards, one chart](docs/img/1-overview.png)
 
-*Overview. The headline is a counted number, not a matched one; every card says how far to trust it.*
+*Overview. The headline is a direct count (no matching step). Lighter bars are partial hours; the dashed line is the timetable (1.0).*
 
 ## What it found on a real recording
 
@@ -26,9 +26,9 @@ The dashboard has four pages. Each shows the answer first, one filter and one ch
 
 | Page | Screenshot | What it shows |
 |---|---|---|
-| Routes, Supply | ![Routes: supply](docs/img/2-routes-supply.png) | Pick a route: scheduled against live trips by hour, with three KPI cards. |
-| Routes, Timetable | ![Routes: timetable](docs/img/3-routes-timetable.png) | Published, observed and corrected running time for that route (experimental). |
-| Issues | ![Issues](docs/img/4-issues.png) | Missing trip leads and clumped buses: sorted top 10 and a show-all list. |
+| Routes, Supply | ![Routes: supply](docs/img/2-routes-supply.png) | Starts on the route with the most live trips; scheduled against live trips by hour. |
+| Routes, Timetable | ![Routes: timetable](docs/img/3-routes-timetable.png) | Published, observed and corrected running time, labelled on the lines (matched, experimental). |
+| Issues | ![Issues](docs/img/4-issues.png) | Missing trip leads (with the "not a cancelled trip" callout) and clumped buses: top 10 and a show-all list. |
 | Data and Methods | ![Data and Methods](docs/img/5-data-methods.png) | How to read the numbers, feed health, known limits, replay map. |
 | Narrow screen | ![Overview on a phone-width screen](docs/img/6-overview-narrow.png) | The same Overview at 390 px wide. |
 

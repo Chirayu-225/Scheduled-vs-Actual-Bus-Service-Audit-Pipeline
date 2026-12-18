@@ -59,9 +59,11 @@ def test_overview_shows_the_summary_numbers_unchanged(sim_settings, monkeypatch)
     text = _text(at)
     assert ui.fmt_ratio(s["live_per_scheduled"]) in text
     assert ui.fmt_count(s["live_starts"]) in text and ui.fmt_count(s["scheduled_starts"]) in text
-    assert "High confidence" in text  # badge on the matching-free cards
+    assert "Direct count" in text  # badge on the matching-free cards
+    assert "The live feed starts 1.3" in text or "as many trips as the timetable schedules" in text
+    assert "This counts trip ids. It does not prove extra service: a bus can get a new id mid-route." in text
     detail = " ".join(df.value.to_string() for df in at.dataframe)
-    assert "Experimental" in detail  # trip-level results sit in the details, labelled
+    assert "Matched (experimental)" in detail  # trip-level results sit in the details, labelled
 
 
 def test_no_experimental_number_is_a_headline_or_a_main_kpi_on_overview(sim_settings, monkeypatch):
@@ -69,7 +71,7 @@ def test_no_experimental_number_is_a_headline_or_a_main_kpi_on_overview(sim_sett
     head = next(m.value for m in at.markdown if m.value.startswith('<p class="bus bus-headline">'))
     assert "Missing" not in head and "Clumped" not in head and "On time" not in head
     cards = [m.value for m in at.markdown if m.value.startswith('<div class="bus bus-card">')]
-    assert len(cards) == 3 and all("Experimental" not in c for c in cards)
+    assert len(cards) == 3 and all("Matched (experimental)" not in c for c in cards)
 
 
 def test_issues_counts_match_the_tables(sim_settings, monkeypatch):
@@ -87,6 +89,20 @@ def test_a_missing_results_folder_shows_the_one_command_demo(tmp_path, monkeypat
     assert not at.exception
     assert "No results yet" in _text(at)
     assert any("scripts" in c.value and "demo.ps1" in c.value for c in at.code)
+
+
+def test_review_labels_and_callouts(sim_settings, monkeypatch):
+    d = sim_settings[0].data_dir
+    ov = _open(d, "Overview", monkeypatch)
+    assert "Polls usable" in _text(ov) and "Data quality" not in _text(ov)
+    assert any(e.label == "Experimental trip-level results" for e in ov.expander)
+    iss = _open(d, "Issues", monkeypatch)
+    t = _text(iss)
+    assert "On busy routes" in t and "Strongest leads" not in t
+    assert "A lead is not a cancelled trip" in t
+    assert "Confidence" not in " ".join(c for df in iss.dataframe for c in df.value.columns)
+    rt = _open(d, "Routes", monkeypatch)
+    assert any("most live trips" in c.value for c in rt.caption)
 
 
 def test_number_formats():
