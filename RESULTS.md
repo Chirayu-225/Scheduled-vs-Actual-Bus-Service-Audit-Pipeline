@@ -12,7 +12,7 @@ The numbers below are in `data/gold/summary.json` and the gold tables.
 | Ghost trips | **experimental** | rule is matcher-free, but the feed may not carry every bus (see limits) |
 | Bunching incidents | **experimental** | 98.6% of its 39,043 events involve a run that is not high-confidence |
 | Supply vs schedule | **measured, matching-free** | counts only |
-| Corrected GTFS | **experimental** | 9,636 trips retimed; 0 validator errors, 65 new speed warnings (see below) |
+| Corrected GTFS | **experimental** | 9,323 trips retimed; 0 validator errors, no warnings beyond the source feed's |
 | "Route X is wrong by N min" headline | **anecdote** | one route-hour, 3 trips, the largest of many |
 
 ## Input
@@ -91,10 +91,14 @@ The median route has 1.17 live starts per scheduled start. The Delhi feed issues
 
 ## Corrected GTFS, checked with the MobilityData validator 7.1.0
 
-0 errors. 114,226 warnings, all but 65 identical in the source feed (`equal_shape_distance_same_coordinates` 102,802; `mixed_case_recommended_field` 8,223;
-`route_long_name_contains_short_name` 2,574; `route_short_name_too_long` 444; `stop_too_far_from_shape` 81; `stops_match_shape_out_of_order` 34;
-`missing_feed_contact_email_and_url` 2; `more_than_one_entity` 1). The 65 that the retiming adds are `fast_travel_between_consecutive_stops`
-(180 to 250 km/h between two stops, on 65 of 2.7 million stop pairs): the observed segment time was too short. Not fixed.
+0 errors and 114,161 warnings, the same count and the same kinds as the source feed (`equal_shape_distance_same_coordinates` 102,802;
+`mixed_case_recommended_field` 8,223; `route_long_name_contains_short_name` 2,574; `route_short_name_too_long` 444; `stop_too_far_from_shape` 81;
+`stops_match_shape_out_of_order` 34; `missing_feed_contact_email_and_url` 2; `more_than_one_entity` 1).
+
+The first version added 65 `fast_travel_between_consecutive_stops` warnings (180 to 250 km/h between two stops). An observed segment time is now
+rejected, and the scheduled time kept, when it implies more than 60 km/h or more than 1.5 times the fastest scheduled speed on that segment (straight-line
+distance between the stops, as the validator measures it). Of 28,688 segment-hours with enough samples, 5,900 (20.6%) were kept at the scheduled time;
+that touches 30,855 stop pairs in 6,945 trips. Trips retimed went from 9,636 to 9,323.
 
 ## Known limits
 

@@ -11,7 +11,7 @@ of bus positions. I recorded the live feed for 4.8 hours on one morning, lined i
   so this is a sample, not the network.
 - **2,239 scheduled trips had no live trip start nearby.** I call them leads, not cancellations. For 92% of them some bus on the same route was seen within half an hour,
   and the number of buses in the feed fell by more than a third over the recording. Many of these are buses the feed does not carry.
-- **The corrected timetable passes the MobilityData validator with 0 errors.** It retimes 9,636 trips. It adds 65 warnings for implausibly fast legs, which I did not fix.
+- **The corrected timetable passes the MobilityData validator with 0 errors.** It retimes 9,323 trips. A first version added 65 warnings for impossibly fast legs; observed times that imply more than 60 km/h now keep the scheduled time.
 
 ## What I got wrong
 
@@ -32,5 +32,5 @@ of bus positions. I recorded the live feed for 4.8 hours on one morning, lined i
 - **Record for several days,** including nights and weekends, so that no claim rests on one morning.
 - **Find ground truth** for which trip a bus served (an operator log or a ticketing sample) so that matching accuracy can be measured instead of argued about.
 - **Handle the 12,000 runs that did not snap:** keys that fit a different route, or that run backwards along their own route, probably have wrong route or direction labels in the feed.
-- **Fix the 65 impossible legs** in the corrected timetable, then re-run the validator.
+- **Look at why a fifth of observed segment times are implausibly fast** (5,900 of 28,688), which points at snapping or stop-order problems.
 - **Run the Docker and Redpanda paths,** which I wrote but never started.

@@ -17,8 +17,8 @@ Full numbers, labels and limits are in [RESULTS.md](RESULTS.md). The three that 
 | **25.7% of arrivals on time**, 45.5% late by more than 5 min (median +250 s) | Only the 2,160 runs (10.5%) that were matched with high confidence. They are biased towards buses first seen at the terminus. Indicative, not a network-wide figure. |
 | **2,239 ghost leads** (scheduled trips with no live trip start nearby) | Experimental. 92% sit on a route where some bus was seen within 30 minutes, so many are a feed that does not carry every bus, not a cancelled trip. |
 
-The corrected timetable retimes 9,636 trips. The MobilityData validator (7.1.0) finds 0 errors and 114,226 warnings in it. Nearly all
-come from the source feed; 65 are new (`fast_travel_between_consecutive_stops`, from over-short observed segments).
+The corrected timetable retimes 9,323 trips. The MobilityData validator (7.1.0) finds 0 errors and 114,161 warnings in it, the same as the source feed.
+An observed segment that implies more than 60 km/h, or more than 1.5 times the fastest scheduled speed, keeps its scheduled time (5,900 of 28,688 segment-hours).
 
 More pages: [supply by route and hour](docs/img/2-supply.png), [ghost leads](docs/img/3-ghost-leads.png),
 [before and after timetable](docs/img/4-before-after.png), [feed health](docs/img/5-feed-health.png).
