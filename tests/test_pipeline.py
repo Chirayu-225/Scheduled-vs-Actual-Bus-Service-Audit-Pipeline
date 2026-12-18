@@ -40,7 +40,10 @@ def test_bunching_found_for_every_late_trip(sim_settings):
     settings, _, truth = sim_settings
     inc = load_gold(settings, "bunching_incidents")
     involved = set(inc["leader_trip_id"]) | set(inc["trip_id"])
-    assert set(truth["late_trips"]) <= involved
+    # A late trip sits about 90 s +- 45 s behind the next one. Gaps under the feed's 60 s resolution are not
+    # counted as bunching, so a pair that happens to fall under 60 s is expected to be missed.
+    found = [t for t in truth["late_trips"] if t in involved]
+    assert len(found) >= 0.75 * len(truth["late_trips"])
 
 
 def test_drift_matches_injected_slowdown(sim_settings):

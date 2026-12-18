@@ -16,6 +16,9 @@ from ..transform.arrivals import BLOCK_GAP_S, MAX_MATCH_S, service_days, trip_ta
 from ..transform.clean import read_bronze
 
 MIN_LIVE_RUNS = 3  # a route needs this many live runs in the recording to be audited
+SKIP_END_STOPS = 2  # bunching is not judged at the first and last stops of a pattern (terminal queues, layovers)
+MIN_SCHED_HEADWAY_S = 480  # a route that runs less often than every 8 min cannot bunch in a meaningful way
+FEED_RESOLUTION_S = 60  # the feed updates about once a minute: closer passages cannot be told apart
 
 
 def _local_hour(ts: pd.Series, tz: str) -> pd.Series:
@@ -185,7 +188,10 @@ def bunching(arr: pd.DataFrame, sched: pd.DataFrame, settings: Settings) -> tupl
     s["hour"] = _local_hour(s["t"], tz)
     sched_hw = s.groupby(["shape_id", "stop_id", "hour"])["sched_headway_s"].median().rename("sched_headway_s")
 
-    a = arr.sort_values(["shape_id", "stop_id", "obs_ts"]).copy()
+    n_stops = sched.groupby(["shape_id", "service_date", "trip_id"]).size().groupby("shape_id").max()
+    n_stops = n_stops.combine(arr.groupby("shape_id")["pattern_idx"].max() + 1, max, fill_value=0)
+    inner = (arr["pattern_idx"] >= SKIP_END_STOPS) & (arr["pattern_idx"] < arr["shape_id"].map(n_stops) - SKIP_END_STOPS)
+    a = arr[inner].sort_values(["shape_id", "stop_id", "obs_ts"]).copy()
     g = a.groupby(["shape_id", "stop_id"])
     a["obs_headway_s"] = g["obs_ts"].diff()
     a["leader_vehicle_id"] = g["vehicle_id"].shift()
@@ -193,7 +199,11 @@ def bunching(arr: pd.DataFrame, sched: pd.DataFrame, settings: Settings) -> tupl
     a["leader_run_id"] = g["run_id"].shift()
     a["hour"] = _local_hour(a["obs_ts"], tz)
     a = a.join(sched_hw, on=["shape_id", "stop_id", "hour"])
+    # Two buses closer than the feed's refresh time (same poll, or a duplicate vehicle) are not counted, and the
+    # leader must be a different vehicle.
     ev = a[a["obs_headway_s"].notna() & a["sched_headway_s"].notna()
+           & (a["sched_headway_s"] >= MIN_SCHED_HEADWAY_S)
+           & (a["obs_headway_s"] >= FEED_RESOLUTION_S)
            & (a["obs_headway_s"] < settings.bunching_ratio * a["sched_headway_s"])
            & (a["leader_vehicle_id"] != a["vehicle_id"])].copy()
     ev = ev[["route_id", "shape_id", "stop_id", "pattern_idx", "obs_ts", "vehicle_id", "trip_id", "run_id",
