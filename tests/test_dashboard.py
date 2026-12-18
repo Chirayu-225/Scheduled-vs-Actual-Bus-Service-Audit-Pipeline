@@ -102,7 +102,19 @@ def test_review_labels_and_callouts(sim_settings, monkeypatch):
     assert "A lead is not a cancelled trip" in t
     assert "Confidence" not in " ".join(c for df in iss.dataframe for c in df.value.columns)
     rt = _open(d, "Routes", monkeypatch)
-    assert any("most live trips" in c.value for c in rt.caption)
+    assert any("closest to the overall" in c.value or "most live trips" in c.value for c in rt.caption)
+
+
+def test_routes_default_and_trip_floor():
+    import pandas as pd
+
+    from bus_audit.dashboard.views.routes import default_route, hh
+    sup = pd.DataFrame({"route_id": ["a", "a", "b", "c"], "hour": [10, 11, 10, 10],
+                        "scheduled_starts": [10, 12, 30, 5], "live_starts": [10, 20, 36, 50]})
+    # overall = 116/57 = 2.04; a = 30/22 = 1.36; b = 1.2; c has only 5 scheduled so is excluded
+    assert default_route(sup) == ("a", True)
+    assert default_route(sup.assign(scheduled_starts=1))[1] is False
+    assert hh(7) == "07:00" and hh(13.0) == "13:00"
 
 
 def test_number_formats():

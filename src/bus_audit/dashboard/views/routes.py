@@ -9,6 +9,23 @@ import streamlit as st
 
 from bus_audit.dashboard import ui
 
+MIN_TRIPS = 3  # a timetable point or sentence needs at least this many observed trips
+MIN_SCHEDULED = 20  # the default route needs at least this many scheduled trips
+
+
+def hh(h) -> str:
+    return f"{int(h):02d}:00"
+
+
+def default_route(sup: pd.DataFrame) -> tuple:
+    """A route with enough scheduled trips whose live/scheduled ratio is closest to the overall ratio."""
+    overall = sup["live_starts"].sum() / max(sup["scheduled_starts"].sum(), 1)
+    g = sup.groupby("route_id")[["scheduled_starts", "live_starts"]].sum()
+    big = g[g["scheduled_starts"] >= MIN_SCHEDULED]
+    if big.empty:
+        return g["live_starts"].idxmax(), False
+    return ((big["live_starts"] / big["scheduled_starts"]) - overall).abs().idxmin(), True
+
 
 @ui.safe
 def render() -> None:
@@ -19,11 +36,13 @@ def render() -> None:
         return
     td = ui.table("trip_drift")
     routes = sorted(sup["route_id"].unique())
-    first = sup.groupby("route_id")["live_starts"].sum().idxmax()
+    first, qualified = default_route(sup)
     routes = [first] + [r for r in routes if r != first]
     route = st.selectbox("Route", routes, format_func=lambda r: f"{ui.route_label(r)}  (id {r})")
     if route == first:
-        st.caption("Showing the route with the most live trips. Pick another to compare.")
+        st.caption(f"Showing a route with at least {MIN_SCHEDULED} scheduled trips whose live-to-scheduled ratio is closest to the overall "
+                   "ratio. Pick another to compare." if qualified else
+                   "No route has enough scheduled trips for a typical pick, so this is the route with the most live trips.")
     tab_supply, tab_time = st.tabs(["Supply", "Timetable"])
     with tab_supply:
         supply_tab(sup[sup["route_id"] == route])
@@ -42,11 +61,12 @@ def supply_tab(d: pd.DataFrame) -> None:
     ])
     p = ui.palette()
     long = d.melt(id_vars="hour", value_vars=["scheduled_starts", "live_starts"], var_name="series", value_name="trips")
+    long["label"] = long["hour"].map(hh)
     long["series"] = long["series"].map({"scheduled_starts": "Scheduled", "live_starts": "Live"})
     c = alt.Chart(long).mark_bar().encode(
-        x=alt.X("hour:O", title="Hour of day", axis=alt.Axis(labelAngle=0)), xOffset="series:N", y=alt.Y("trips:Q", title="Trips starting"),
+        x=alt.X("label:O", title="Hour of day", axis=alt.Axis(labelAngle=0)), xOffset="series:N", y=alt.Y("trips:Q", title="Trips starting"),
         color=alt.Color("series:N", scale=alt.Scale(domain=["Scheduled", "Live"], range=[p["grey"], p["accent"]])),
-        tooltip=["hour:O", "series:N", "trips:Q"])
+        tooltip=["label:O", "series:N", "trips:Q"])
     ui.chart(c)
     if np.isfinite(ratio):
         verb = "more" if ratio >= 1 else "fewer"
@@ -54,7 +74,7 @@ def supply_tab(d: pd.DataFrame) -> None:
                     "high")
     with st.expander("Table by hour"):
         t = d.assign(**{"Live vs scheduled": (d["live_starts"] / d["scheduled_starts"].replace(0, np.nan)).round(2)})
-        st.dataframe(t.rename(columns={"hour": "Hour", "scheduled_starts": "Scheduled", "live_starts": "Live"})
+        st.dataframe(t.assign(hour=t["hour"].map(hh)).rename(columns={"hour": "Hour", "scheduled_starts": "Scheduled", "live_starts": "Live"})
                      [["Hour", "Scheduled", "Live", "Live vs scheduled"]], hide_index=True, width="stretch")
 
 
@@ -83,24 +103,36 @@ def timetable_tab(d: pd.DataFrame) -> None:
         dict(label="Difference", value=ui.fmt_signed_min(obs - pub), caption="observed minus published", kind="experimental"),
     ])
     p = ui.palette()
-    long = out.reset_index().melt(id_vars="hour", value_vars=["Published", "Observed", "Corrected"], var_name="Series", value_name="min")
+    shown = out[out["Trips seen"] >= MIN_TRIPS]  # points backed by fewer trips are hidden
+    long = shown.reset_index().melt(id_vars="hour", value_vars=["Published", "Observed", "Corrected"], var_name="Series", value_name="min")
+    long["label"] = long["hour"].map(hh)
     c = alt.Chart(long).mark_line(point=True, strokeWidth=2).encode(
-        x=alt.X("hour:O", title="Hour of day", axis=alt.Axis(labelAngle=0)), y=alt.Y("min:Q", title="Running time (min)", scale=alt.Scale(zero=True)),
+        x=alt.X("label:O", title="Hour of day", axis=alt.Axis(labelAngle=0)), y=alt.Y("min:Q", title="Running time (min)", scale=alt.Scale(zero=True)),
         color=alt.Color("Series:N", scale=alt.Scale(domain=["Published", "Observed", "Corrected"],
                                                     range=[p["grey"], p["accent"], p["warm"]])),
         strokeDash=alt.StrokeDash("Series:N", scale=alt.Scale(domain=["Published", "Observed", "Corrected"],
                                                               range=[[1, 0], [1, 0], [6, 3]]), legend=None),
-        tooltip=["hour:O", "Series:N", alt.Tooltip("min:Q", format=".1f")])
-    last = long[long["hour"] == long["hour"].max()]
+        tooltip=["label:O", "Series:N", alt.Tooltip("min:Q", format=".1f")])
+    last = long[long["hour"] == long["hour"].max()] if len(long) else long
     labels = alt.Chart(last).mark_text(align="left", dx=8, font="Inter", fontSize=12, fontWeight=600).encode(
-        x=alt.X("hour:O"), y="min:Q", text="Series:N",
+        x=alt.X("label:O"), y="min:Q", text="Series:N",
         color=alt.Color("Series:N", scale=alt.Scale(domain=["Published", "Observed", "Corrected"],
                                                     range=[p["grey"], p["accent"], p["warm"]]), legend=None))
-    ui.chart(c + labels)
+    if shown.empty:
+        st.info(f"Not enough trips to say: no hour has {MIN_TRIPS} or more observed trips on this pattern.")
+    else:
+        ui.chart(c + labels)
     gap = (out["Observed"] - out["Published"])
-    worst = gap.abs().idxmax()
-    ui.takeaway(f"At {int(worst):02d}:00 buses took {abs(gap[worst]):.1f} min {'longer' if gap[worst] >= 0 else 'less'} than published "
-                f"(seen on {int(out.loc[worst, 'Trips seen'])} trip{'s' if int(out.loc[worst, 'Trips seen']) != 1 else ''}).", "experimental")
+    ok = gap[out["Trips seen"] >= MIN_TRIPS]
+    if ok.empty:
+        ui.takeaway("Not enough trips to say.", "experimental")
+    else:
+        worst = ok.abs().idxmax()
+        ui.takeaway(f"At {hh(worst)} buses took {abs(gap[worst]):.1f} min {'longer' if gap[worst] >= 0 else 'less'} than published "
+                    f"(seen on {int(out.loc[worst, 'Trips seen'])} trips).", "experimental")
+    if len(shown) < len(out):
+        st.caption(f"Hours with fewer than {MIN_TRIPS} observed trips are left out of the chart and the sentence.")
     with st.expander("Table by hour"):
         t = out.assign(Difference=gap).round(1).reset_index().rename(columns={"hour": "Hour"})
+        t["Hour"] = t["Hour"].map(hh)
         st.dataframe(t, hide_index=True, width="stretch")
