@@ -10,14 +10,13 @@ of bus positions. I recorded the live feed for 4.8 hours on one morning, lined i
 - **Of the arrivals I could grade with confidence, about a quarter were on time** (25.7%), and 45.5% were more than 5 minutes late. Only 10.5% of runs qualified,
   so this is a sample, not the network.
 - **2,239 scheduled trips had no live trip start nearby.** I call them leads, not cancellations. For 92% of them some bus on the same route was seen within half an hour,
-  and the number of buses in the feed fell by a third over the recording. Many of these are buses the feed does not carry.
+  and the number of buses in the feed fell by more than a third over the recording. Many of these are buses the feed does not carry.
 - **The corrected timetable passes the MobilityData validator with 0 errors.** It retimes 9,636 trips. It adds 65 warnings for implausibly fast legs, which I did not fix.
 
 ## What I got wrong
 
 1. **I assumed live trip ids would match the schedule.** They do not. Every live trip in the Delhi feed is flagged `ADDED` and carries its own id (like `2114_09_36_637`),
-   never one from the timetable (like `1000_FULL_06_10`). My first matcher guessed trips from observed times and looked good on simulated data. On real data it matched the
-   wrong trips. I rebuilt it around the feed's route and start time.
+   never one from the timetable (like `1000_FULL_06_10`). My first matcher guessed trips from observed times and looked good on simulated data. On real data there was nothing to check it against, and it ignored the route and start time the feed does give. I rebuilt it around the feed's route and start time.
 2. **I read `start_time` as the trip's scheduled start. It is closer to when the bus was first seen.** A bus first seen halfway along its route got matched to a trip
    that starts "now", and then looked 10 minutes early because it had already driven 10 minutes. This was the early bias: 48% of arrivals were early. Once I only trusted runs first
    seen near the terminus, the early share dropped to 26% and the median delay turned positive. That also cut the usable runs from 6,492 to about 2,000.
