@@ -91,3 +91,42 @@ def test_correction_ignores_segments_with_a_non_positive_observed_time(sim_setti
     out, _ = correct_stop_times(gtfs, seg, min_samples=3)
     new = out[out["trip_id"] == first["trip_id"]].sort_values("stop_sequence")
     assert new["arrival_time"].tolist() == gtfs.tables["stop_times"].query("trip_id == @first.trip_id").sort_values("stop_sequence")["arrival_time"].tolist()
+
+
+def _first_segment(gtfs):
+    import pandas as pd
+
+    st = gtfs.stop_times.sort_values(["trip_id", "stop_sequence"])
+    trip_id = st.iloc[0]["trip_id"]
+    a, b = st[st["trip_id"] == trip_id].iloc[0], st[st["trip_id"] == trip_id].iloc[1]
+    shape = gtfs.trips.set_index("trip_id").loc[trip_id, "shape_id"]
+    sched = float(b["arrival_s"] - a["arrival_s"])
+    hour = int(a["departure_s"] // 3600) % 24
+    return trip_id, shape, a["stop_id"], b["stop_id"], sched, hour, pd
+
+
+def _corrected_first_gap(sim_settings, obs_s):
+    from bus_audit.gtfs_static import StaticGTFS, parse_gtfs_time
+    from bus_audit.output.corrected_gtfs import correct_stop_times
+
+    settings, _, _ = sim_settings
+    gtfs = StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone)
+    trip_id, shape, s0, s1, sched, hour, pd = _first_segment(gtfs)
+    seg = pd.DataFrame([{"shape_id": shape, "from_stop_id": s0, "to_stop_id": s1, "hour": hour, "samples": 10, "obs_median_s": obs_s}])
+    out, report = correct_stop_times(gtfs, seg, min_samples=3)
+    new = out[out["trip_id"] == trip_id].assign(seq=lambda x: x["stop_sequence"].astype(int)).sort_values("seq")
+    gap = parse_gtfs_time(new.iloc[1]["arrival_time"]) - parse_gtfs_time(new.iloc[0]["arrival_time"])
+    return gap, sched, report
+
+
+def test_an_observed_segment_faster_than_60_kmh_keeps_the_scheduled_time(sim_settings):
+    gap, sched, report = _corrected_first_gap(sim_settings, 5.0)  # about 500 km/h over a 700 m segment
+    assert gap == sched and report.attrs["too_fast_segment_hours"] == 1
+
+
+def test_an_observed_segment_over_1_5_times_the_fastest_scheduled_speed_keeps_the_scheduled_time(sim_settings):
+    _, sched, _ = _corrected_first_gap(sim_settings, 1e9)  # only to read the scheduled time
+    too_fast, _, _ = _corrected_first_gap(sim_settings, sched / 1.6)
+    ok, _, report = _corrected_first_gap(sim_settings, sched / 1.3)
+    assert too_fast == sched
+    assert round(ok) == round(sched / 1.3) and report.attrs["too_fast_segment_hours"] == 0
