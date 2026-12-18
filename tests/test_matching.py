@@ -3,6 +3,7 @@
 from datetime import date
 
 import pandas as pd
+import pytest
 from google.transit import gtfs_realtime_pb2
 
 from bus_audit.config import Settings
@@ -237,12 +238,12 @@ def test_assignment_minimises_total_gap_not_the_first_best_pair():
     assert _status(m, "run1")[0] == "A_0800" and _status(m, "run2")[0] == "A_0810"
 
 
-def test_a_pair_with_a_large_spread_is_unmatched():
+def test_a_pair_whose_times_do_not_fit_a_line_is_unmatched():
     sched = _sched([("A_0800", "R_A", 8 * 3600)])
     p = _passages(8 * 3600, live_route="R_A", live_start_s=8 * 3600)
     p["obs_ts"] = [BASE + 8 * 3600, BASE + 8 * 3600 + 300, BASE + 8 * 3600 + 600 + 1500]  # last stop 25 min late
     m = match_runs(p, sched)
-    assert _status(m)[0] is None and _status(m)[2] == "spread_too_large"
+    assert _status(m)[0] is None and _status(m)[2] == "poor_fit"
     ok = _passages(8 * 3600 + 240, live_route="R_A", live_start_s=8 * 3600)  # a steady 4 min delay: spread 0
     assert _status(match_runs(ok, sched))[0] == "A_0800"
 
@@ -273,3 +274,36 @@ def test_a_pair_hours_away_from_its_schedule_is_unmatched_even_with_no_spread():
     stale = _passages(8 * 3600 + 3 * 3600, live_route="R_A", live_start_s=8 * 3600)  # a steady 3 h delay
     m = match_runs(stale, sched)
     assert _status(m)[0] is None and _status(m)[2] == "implausible_delay"
+
+
+def _long_trip(deltas: list[float], n: int = 10):
+    """A trip with n stops 5 min apart, and one run whose (observed - scheduled) at each stop is deltas[i]."""
+    stops = [f"L{i}" for i in range(n)]
+    start = 8 * 3600
+    sched = pd.DataFrame([{
+        "service_date": DAY, "trip_id": "T", "route_id": "R_A", "shape_id": "SH", "direction_id": "0", "stop_id": s, "stop_key": s,
+        "stop_sequence": i + 1, "arrival_s": start + 300 * i, "departure_s": start + 300 * i,
+        "sched_arr_ts": BASE + start + 300 * i, "sched_dep_ts": BASE + start + 300 * i} for i, s in enumerate(stops)])
+    run = pd.DataFrame({"run_id": "run1", "vehicle_id": "V1", "shape_id": "SH", "route_id": "R_A", "tagged_trip_id": None,
+                        "live_route_id": "R_A", "live_start_s": start, "live_start_date": None, "stop_id": stops, "stop_key": stops,
+                        "pattern_idx": range(n), "obs_ts": [BASE + start + 300 * i + d for i, d in enumerate(deltas)]})
+    return match_runs(run, sched)
+
+
+def test_a_constant_offset_and_a_slow_drift_are_accepted():
+    offset = _long_trip([900.0] * 10)  # 15 min late all the way
+    drift = _long_trip([60 + 0.1 * 300 * i for i in range(10)])  # 1 min late at the start, losing 30 s per stop
+    assert _status(offset)[2] == "matched" and _status(drift)[2] == "matched"
+    assert drift["drift_slope"].iloc[0] == pytest.approx(0.1, abs=1e-6)
+
+
+def test_scatter_and_a_fast_drift_are_rejected():
+    scatter = _long_trip([0, 900, 0, 900, 0, 900, 0, 900, 0, 900])  # alternately on time and 15 min late
+    fast = _long_trip([0.4 * 300 * i for i in range(10)])  # 2 min worse at every stop: slope 0.4
+    assert _status(scatter)[2] == "poor_fit" and _status(fast)[2] == "poor_fit"
+
+
+def test_the_old_spread_rule_would_have_rejected_a_steady_long_drift():
+    drift = _long_trip([0.15 * 300 * i for i in range(30)], n=30)  # 0 to 22 min late over 30 stops, a smooth slide
+    assert drift["spread_s"].iloc[0] > 600  # the old limit on p90 - p10
+    assert _status(drift)[2] == "matched"
