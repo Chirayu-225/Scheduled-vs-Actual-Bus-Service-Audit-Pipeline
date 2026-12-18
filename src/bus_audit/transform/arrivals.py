@@ -50,6 +50,7 @@ class Run:
     live_route_id: str | None = None
     live_start_s: float | None = None  # trip start_time, seconds after midnight of the service day
     live_start_date: str | None = None  # YYYYMMDD
+    live_trip_id: str | None = None  # the feed's own trip_id (unique per vehicle trip on the Delhi feed)
 
 
 def _first_value(blk: pd.DataFrame, col: str):
@@ -108,6 +109,7 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
         for _, blk in v.groupby(new_block.cumsum()):
             lat, lon, ts = blk["lat"].to_numpy(), blk["lon"].to_numpy(), blk["ts"].to_numpy()
             tagged = blk["trip_id"].iloc[0]
+            live_trip = tagged if isinstance(tagged, str) and tagged else None
             live_route = _first_value(blk, "route_id")
             live_start = _first_value(blk, "start_time")
             live_start_s = parse_gtfs_time(live_start) if live_start else None
@@ -120,6 +122,7 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
                 tagged = None
                 route_id = blk["route_id"].dropna()
                 cands = gtfs.patterns_for_route(route_id.iloc[0]) if len(route_id) else []
+                keyed = live_trip is not None
                 if not cands:
                     x0, y0 = gtfs.proj.to_xy(lat[len(lat) // 2], lon[len(lon) // 2])
                     cands = gtfs.nearby_patterns(float(x0), float(y0), max_off)
@@ -127,7 +130,9 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
                     continue
                 d0, _ = _project(gtfs, cands[0], lat, lon)
                 pieces = []
-                for idx in _split_by_direction(d0):
+                # A live (vehicle, trip_id) is one trip: do not cut it where the direction seems to change.
+                # Without a trip_id the vehicle's track is cut at reversals, as before.
+                for idx in ([np.arange(len(blk))] if keyed else _split_by_direction(d0)):
                     if len(idx) < 3:
                         continue
                     best, best_prog = None, 0.0
@@ -159,6 +164,7 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
                         live_route_id=live_route,
                         live_start_s=live_start_s,
                         live_start_date=live_start_date,
+                        live_trip_id=live_trip,
                     )
                 )
     return runs
@@ -197,10 +203,10 @@ def stop_passages(run: Run) -> pd.DataFrame:
             t = float(np.interp(s, xp, fp))
         rows.append((run.run_id, run.vehicle_id, run.pattern.shape_id, run.pattern.route_id,
                      run.tagged_trip_id, run.live_route_id, run.live_start_s, run.live_start_date,
-                     stop_id, keys[k], k, t))
+                     run.live_trip_id, stop_id, keys[k], k, t))
     return pd.DataFrame(rows, columns=["run_id", "vehicle_id", "shape_id", "route_id", "tagged_trip_id",
                                        "live_route_id", "live_start_s", "live_start_date",
-                                       "stop_id", "stop_key", "pattern_idx", "obs_ts"])
+                                       "live_trip_id", "stop_id", "stop_key", "pattern_idx", "obs_ts"])
 
 
 def service_days(ts: pd.Series, tz: str) -> list[date]:

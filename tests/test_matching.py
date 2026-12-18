@@ -165,3 +165,38 @@ def test_scheduled_times_have_one_row_per_visit(sim_settings):
     assert len(sched) > 0
     assert not sched.duplicated(["service_date", "trip_id", "stop_key"]).any()
     assert sched["stop_key"].str.contains("#1").any()
+
+
+def test_a_live_trip_id_is_one_run_even_if_the_bus_turns_back():
+    import numpy as np
+    from shapely.geometry import LineString
+
+    from bus_audit.config import Settings as S
+    from bus_audit.geo import LocalProjection
+    from bus_audit.gtfs_static import Pattern
+    from bus_audit.transform.arrivals import build_runs
+
+    proj = LocalProjection(28.6, 77.2)
+    line = LineString([(0.0, 0.0), (6000.0, 0.0)])
+    pattern = Pattern(shape_id="SH", route_id="R_A", line=line, stop_ids=["A", "B"], stop_dist=np.array([0.0, 6000.0]))
+
+    class Gtfs:
+        trips = pd.DataFrame({"trip_id": ["x"], "shape_id": ["SH"]})
+
+        def __init__(self):
+            self.proj = proj
+            self.patterns = {"SH": pattern}
+
+        def patterns_for_route(self, route_id):
+            return [pattern]
+
+        def nearby_patterns(self, x, y, off):
+            return []
+
+    # out 0 -> 3 km, back to 1 km, out to 5.5 km: one live trip_id, 30 s apart. Cut at reversals it would be 2 runs.
+    d = np.concatenate([np.linspace(0, 3000, 20), np.linspace(3000, 1000, 15), np.linspace(1000, 5500, 30)])
+    lat, lon = proj.to_latlon(d, np.zeros_like(d))
+    pos = pd.DataFrame({"vehicle_id": "V1", "trip_id": "R_A_08_00_1", "route_id": "R_A", "lat": lat, "lon": lon,
+                        "ts": BASE + 30 * np.arange(len(d)), "start_time": "08:00:00", "start_date": "20261218"})
+    runs = build_runs(pos, Gtfs(), S())
+    assert len(runs) == 1 and runs[0].live_trip_id == "R_A_08_00_1"
