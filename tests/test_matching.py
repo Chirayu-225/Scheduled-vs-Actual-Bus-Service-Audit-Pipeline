@@ -203,6 +203,41 @@ def test_a_live_trip_id_is_one_run_even_if_the_bus_turns_back():
     assert len(runs) == 1 and runs[0].live_trip_id == "R_A_08_00_1"
 
 
+def test_a_block_with_a_detour_keeps_its_on_route_points():
+    import numpy as np
+    from shapely.geometry import LineString
+
+    from bus_audit.config import Settings as S
+    from bus_audit.geo import LocalProjection
+    from bus_audit.gtfs_static import Pattern
+    from bus_audit.transform.arrivals import build_runs
+
+    proj = LocalProjection(28.6, 77.2)
+    line = LineString([(0.0, 0.0), (9000.0, 0.0)])
+    pattern = Pattern(shape_id="SH", route_id="R_A", line=line, stop_ids=["A", "B"], stop_dist=np.array([0.0, 9000.0]))
+
+    class Gtfs:
+        trips = pd.DataFrame({"trip_id": ["x"], "shape_id": ["SH"]})
+
+        def __init__(self):
+            self.proj, self.patterns = proj, {"SH": pattern}
+
+        def patterns_for_route(self, route_id):
+            return [pattern]
+
+        def nearby_patterns(self, x, y, off):
+            return []
+
+    d = np.linspace(0, 9000, 40)
+    y = np.zeros_like(d)
+    y[12:28] = 900.0  # 16 of 40 points (40%) on a detour 900 m off the shape
+    lat, lon = proj.to_latlon(d, y)
+    pos = pd.DataFrame({"vehicle_id": "V1", "trip_id": "R_A_08_00_1", "route_id": "R_A", "lat": lat, "lon": lon,
+                        "ts": BASE + 30 * np.arange(len(d)), "start_time": "08:00:00", "start_date": "20261218"})
+    runs = build_runs(pos, Gtfs(), S())
+    assert len(runs) == 1 and len(runs[0].ts) == 24  # the 16 detour points are dropped, not the whole run
+
+
 def _status(m: pd.DataFrame, run_id: str = "run1"):
     row = m[m["run_id"] == run_id].iloc[0]
     return row["trip_id"] if isinstance(row["trip_id"], str) else None, row["match_confidence"], row["match_status"]

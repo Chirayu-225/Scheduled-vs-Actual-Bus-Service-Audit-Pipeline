@@ -34,7 +34,11 @@ from .blocks import block_ids
 log = logging.getLogger(__name__)
 
 MERGE_REISSUED = True
-MIN_SNAP_FRACTION = 0.8  # share of a block's points that must lie within the snap tolerance of a pattern
+# Share of a block's points that must lie within the snap tolerance of a pattern. 0.5 is the median-distance rule:
+# the median point is on the shape, and the points that are not (detours, depot legs) are dropped from the run.
+# Chosen on the real recording by comparing 0.8, 0.6 and 0.5: the extra runs fit their trips as well as the
+# rest (see RESULTS.md), so a stricter rule only throws away usable buses.
+MIN_SNAP_FRACTION = 0.5
 REVERSAL_M = 200.0
 ORIGIN_TOL_M = 25.0
 START_TOL_M = 60.0
