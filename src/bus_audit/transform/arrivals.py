@@ -313,7 +313,7 @@ def compute_arrivals(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) ->
 
 
 def run_arrivals(settings: Settings, gtfs: StaticGTFS | None = None) -> tuple[Path, int]:
-    gtfs = gtfs or StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone)
+    gtfs = gtfs or StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone, cache_dir=settings.cache_dir)
     pos = pd.read_parquet(settings.silver_dir / "positions.parquet")
     arr, snapped = compute_arrivals(pos, gtfs, settings)
     validate(arr, arrivals_schema, "stop_arrivals")

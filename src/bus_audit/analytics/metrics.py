@@ -170,7 +170,7 @@ def _headline(trip_drift: pd.DataFrame, gtfs: StaticGTFS, min_trips: int) -> dic
 
 
 def run_metrics(settings: Settings, gtfs: StaticGTFS | None = None) -> dict:
-    gtfs = gtfs or StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone)
+    gtfs = gtfs or StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone, cache_dir=settings.cache_dir)
     arr = pd.read_parquet(settings.gold_dir / "stop_arrivals.parquet")
     sched = gtfs.scheduled_stop_times(service_days(arr["obs_ts"], settings.timezone))
     gold = settings.gold_dir

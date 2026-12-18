@@ -132,6 +132,10 @@ docker compose --profile stream up --build        # also Redpanda + poller + con
 4. For the demo, run on the recorded bronze data (or on `.pbstream` files with `bus-audit replay`). Do not depend on the
    live feed while judges watch.
 
+The first run builds the route patterns (about 3500 for Delhi) and caches them in `data/cache/` as Parquet,
+keyed by the SHA-256 of `gtfs.zip`. Later runs skip `shapes.txt` and the build. A new static zip gets a new
+cache automatically; deleting `data/cache/` is always safe.
+
 Full GTFS check: `scripts/validate_gtfs.sh data/output/corrected_gtfs_latest.zip` (needs Java 17+).
 
 ---

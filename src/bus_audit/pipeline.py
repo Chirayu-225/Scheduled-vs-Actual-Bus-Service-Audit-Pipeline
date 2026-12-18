@@ -25,7 +25,7 @@ def run_pipeline(settings: Settings, dates: list[str] | None = None) -> dict:
     log.info("silver: %s", quality)
 
     t0 = time.perf_counter()
-    gtfs = StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone)
+    gtfs = StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone, cache_dir=settings.cache_dir)
     _, n_arr = run_arrivals(settings, gtfs)
     timings["arrivals_s"] = round(time.perf_counter() - t0, 2)
     log.info("gold: %d stop arrivals", n_arr)

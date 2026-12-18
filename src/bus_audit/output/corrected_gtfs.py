@@ -68,7 +68,7 @@ def correct_stop_times(gtfs: StaticGTFS, seg: pd.DataFrame, min_samples: int) ->
 
 
 def write_corrected_gtfs(settings: Settings, gtfs: StaticGTFS | None = None) -> tuple[Path, pd.DataFrame]:
-    gtfs = gtfs or StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone)
+    gtfs = gtfs or StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone, cache_dir=settings.cache_dir)
     seg = pd.read_parquet(settings.gold_dir / "segment_drift.parquet")
     new_st, report = correct_stop_times(gtfs, seg, settings.min_samples_for_correction)
     settings.output_dir.mkdir(parents=True, exist_ok=True)

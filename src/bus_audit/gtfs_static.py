@@ -6,7 +6,10 @@ stop along the shape. Snapping GPS points and finding stop arrivals use these pa
 
 from __future__ import annotations
 
+import hashlib
 import io
+import logging
+import os
 import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -15,11 +18,16 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 from shapely import STRtree
 from shapely.geometry import LineString, Point
 
 from .geo import LocalProjection
 
+log = logging.getLogger(__name__)
+
+PATTERN_CACHE_VERSION = 1  # change it when the way patterns are built changes
 REQUIRED = ("routes", "trips", "stops", "stop_times")
 OPTIONAL = ("shapes", "calendar", "calendar_dates", "agency", "feed_info", "frequencies")
 
@@ -44,11 +52,13 @@ def format_gtfs_time(seconds: float) -> str:
     return f"{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
 
 
-def read_gtfs_zip(path: str | Path) -> dict[str, pd.DataFrame]:
+def read_gtfs_zip(path: str | Path, skip: tuple[str, ...] = ()) -> dict[str, pd.DataFrame]:
     tables: dict[str, pd.DataFrame] = {}
     with zipfile.ZipFile(path) as zf:
         names = {Path(n).name: n for n in zf.namelist()}
         for table in REQUIRED + OPTIONAL:
+            if table in skip:
+                continue
             member = names.get(f"{table}.txt")
             if member is None:
                 if table in REQUIRED:
@@ -68,8 +78,69 @@ class Pattern:
     stop_dist: np.ndarray  # distance along line, metres, same order as stop_ids
 
 
+def zip_sha256(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _cache_file(cache_dir: Path, digest: str) -> Path:
+    return Path(cache_dir) / f"patterns-v{PATTERN_CACHE_VERSION}-{digest[:16]}.parquet"
+
+
+def save_pattern_cache(cache_dir: Path, digest: str, proj: LocalProjection, patterns: dict[str, Pattern]) -> Path:
+    """Write the built patterns as Parquet, keyed by the hash of the GTFS zip."""
+    pats = list(patterns.values())
+    table = pa.table({
+        "shape_id": pa.array([p.shape_id for p in pats], pa.string()),
+        "route_id": pa.array([p.route_id for p in pats], pa.string()),
+        "xs": pa.array([np.asarray(p.line.xy[0]) for p in pats], pa.list_(pa.float64())),
+        "ys": pa.array([np.asarray(p.line.xy[1]) for p in pats], pa.list_(pa.float64())),
+        "stop_ids": pa.array([p.stop_ids for p in pats], pa.list_(pa.string())),
+        "stop_dist": pa.array([p.stop_dist for p in pats], pa.list_(pa.float64())),
+    }).replace_schema_metadata({
+        "sha256": digest, "version": str(PATTERN_CACHE_VERSION),
+        "lat0": repr(float(proj.lat0)), "lon0": repr(float(proj.lon0)),
+    })
+    out = _cache_file(cache_dir, digest)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp")
+    pq.write_table(table, tmp, compression="zstd")
+    os.replace(tmp, out)  # a half-written file is never seen as a cache
+    for old in out.parent.glob("patterns-*.parquet"):  # caches of other zips are stale
+        if old != out:
+            old.unlink(missing_ok=True)
+    return out
+
+
+def load_pattern_cache(cache_dir: Path, digest: str) -> tuple[float, float, dict[str, Pattern]] | None:
+    """Return (lat0, lon0, patterns), or None if there is no valid cache for this zip."""
+    path = _cache_file(cache_dir, digest)
+    if not path.exists():
+        return None
+    try:
+        table = pq.read_table(path)
+        meta = {k.decode(): v.decode() for k, v in (table.schema.metadata or {}).items()}
+        if meta.get("sha256") != digest or meta.get("version") != str(PATTERN_CACHE_VERSION):
+            return None
+        cols = table.to_pydict()
+        patterns = {
+            sid: Pattern(sid, rid, LineString(np.column_stack([xs, ys])), list(stops), np.asarray(dist, dtype=float))
+            for sid, rid, xs, ys, stops, dist in zip(
+                cols["shape_id"], cols["route_id"], cols["xs"], cols["ys"], cols["stop_ids"], cols["stop_dist"], strict=True
+            )
+        }
+        return float(meta["lat0"]), float(meta["lon0"]), patterns
+    except Exception as exc:  # noqa: BLE001 - a damaged cache is rebuilt, never fatal
+        log.warning("ignoring unreadable pattern cache %s: %s", path, exc)
+        return None
+
+
 class StaticGTFS:
-    def __init__(self, tables: dict[str, pd.DataFrame], tz: str = "Asia/Kolkata"):
+    def __init__(self, tables: dict[str, pd.DataFrame], tz: str = "Asia/Kolkata", _cached=None):
+        """_cached = (lat0, lon0, patterns) from load_pattern_cache; use StaticGTFS.from_zip instead."""
         self.tables = tables
         self.tz = ZoneInfo(tz)
         self.routes = tables["routes"]
@@ -89,9 +160,14 @@ class StaticGTFS:
         st["departure_s"] = st["departure_s"].fillna(st["arrival_s"])
         self.stop_times = st.sort_values(["trip_id", "stop_sequence"]).reset_index(drop=True)
 
-        self.proj = LocalProjection(self.stops["stop_lat"].mean(), self.stops["stop_lon"].mean())
-        self._ensure_shape_ids()
-        self.patterns = self._build_patterns()
+        self.synthetic_shapes = False  # True when shape ids were made up from stop order
+        if _cached is not None:
+            lat0, lon0, self.patterns = _cached
+            self.proj = LocalProjection(lat0, lon0)
+        else:
+            self.proj = LocalProjection(self.stops["stop_lat"].mean(), self.stops["stop_lon"].mean())
+            self._ensure_shape_ids()
+            self.patterns = self._build_patterns()
         self._route_patterns: dict[str, list[Pattern]] = {}
         for p in self.patterns.values():
             self._route_patterns.setdefault(p.route_id, []).append(p)
@@ -99,14 +175,26 @@ class StaticGTFS:
         self._tree_ids = list(self.patterns.keys())
 
     @classmethod
-    def from_zip(cls, path: str | Path, tz: str = "Asia/Kolkata") -> StaticGTFS:
-        return cls(read_gtfs_zip(path), tz=tz)
+    def from_zip(cls, path: str | Path, tz: str = "Asia/Kolkata", cache_dir: str | Path | None = None) -> StaticGTFS:
+        """Load a GTFS zip. With cache_dir, the built patterns are cached there as Parquet, keyed by
+        the zip's SHA-256, and shapes.txt is not read again when the cache is valid."""
+        if cache_dir is None:
+            return cls(read_gtfs_zip(path), tz=tz)
+        digest = zip_sha256(path)
+        cached = load_pattern_cache(Path(cache_dir), digest)
+        if cached is not None:
+            return cls(read_gtfs_zip(path, skip=("shapes",)), tz=tz, _cached=cached)
+        gtfs = cls(read_gtfs_zip(path), tz=tz)
+        if not gtfs.synthetic_shapes:  # made-up shape ids are not worth caching (such feeds are small)
+            save_pattern_cache(Path(cache_dir), digest, gtfs.proj, gtfs.patterns)
+        return gtfs
 
     # ------------------------------------------------------------------ geometry
     def _ensure_shape_ids(self) -> None:
         """Feeds without shapes.txt get one synthetic shape per unique stop pattern."""
         if "shape_id" in self.trips and self.trips["shape_id"].notna().all() and "shapes" in self.tables:
             return
+        self.synthetic_shapes = True
         seq = self.stop_times.groupby("trip_id")["stop_id"].agg(tuple)
         pattern_ids = {pat: f"pat_{i}" for i, pat in enumerate(sorted(set(seq.values)))}
         self.trips["shape_id"] = self.trips["trip_id"].map(lambda t: pattern_ids.get(seq.get(t)))

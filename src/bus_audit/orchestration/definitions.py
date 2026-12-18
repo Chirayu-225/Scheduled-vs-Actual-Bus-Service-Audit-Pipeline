@@ -22,7 +22,7 @@ def silver_positions(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 @dg.asset(deps=[silver_positions], group_name="gold", description="Observed time at each stop, matched to scheduled trips.")
 def stop_arrivals() -> dg.MaterializeResult:
     s = get_settings()
-    path, n = run_arrivals(s, StaticGTFS.from_zip(s.static_gtfs, tz=s.timezone))
+    path, n = run_arrivals(s, StaticGTFS.from_zip(s.static_gtfs, tz=s.timezone, cache_dir=s.cache_dir))
     return dg.MaterializeResult(metadata={"path": str(path), "rows": n})
 
 
