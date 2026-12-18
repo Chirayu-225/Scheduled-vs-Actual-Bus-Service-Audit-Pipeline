@@ -167,6 +167,8 @@ def poll(
             if max_polls is not None and polls >= max_polls:
                 break
             sleep(max(0.0, wait - (time.monotonic() - started)))
+    except KeyboardInterrupt:  # Ctrl+C is a normal way to stop a recording, not an error
+        log.info("Ctrl+C received after %d polls, flushing buffered rows to bronze", polls)
     finally:
         if writer:
             writer.flush()
@@ -174,4 +176,5 @@ def poll(
             producer.flush(10)
         if record_fh:
             record_fh.close()
+    log.info("stopped after %d polls, %d rows ingested", polls, rows_total)
     return rows_total

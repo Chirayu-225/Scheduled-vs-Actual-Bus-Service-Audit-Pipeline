@@ -205,3 +205,28 @@ def test_dotenv_is_read_but_does_not_override_real_environment(tmp_path, monkeyp
 def test_default_poll_interval_is_30_seconds(monkeypatch):
     monkeypatch.delenv("BUS_AUDIT_POLL_SECONDS", raising=False)
     assert Settings().poll_seconds == 30
+
+
+def test_ctrl_c_flushes_buffered_rows_and_returns_normally(feed_server, settings, caplog):
+    srv = feed_server([_feed(1_800_000_000, 2), _feed(1_800_000_030, 3), _feed(1_800_000_060, 4)])
+    calls = []
+
+    def interrupt_on_third_sleep(_seconds):
+        calls.append(1)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+
+    caplog.set_level(logging.INFO)
+    n = poll(settings, srv.url, max_polls=10, sleep=interrupt_on_third_sleep)  # no exception escapes
+    assert n == 9
+    assert len(srv.requests) == 3  # stopped at once, no further polls
+    assert len(pd.read_parquet(settings.bronze_dir)) == 9  # the buffered rows reached bronze
+    assert "stopped after 3 polls, 9 rows ingested" in caplog.text
+
+
+def test_ctrl_c_during_the_request_also_exits_cleanly(settings, monkeypatch):
+    def boom(self, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(poller.requests.Session, "get", boom)
+    assert poll(settings, "http://127.0.0.1:9/x.pb", max_polls=5, sleep=lambda s: None) == 0
