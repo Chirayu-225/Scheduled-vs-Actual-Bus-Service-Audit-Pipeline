@@ -12,7 +12,7 @@ The numbers below are in `data/gold/summary.json` and the gold tables.
 | Ghost trips | **experimental** | rule is matcher-free, but the feed may not carry every bus (see limits) |
 | Bunching incidents | **experimental** | 98.6% of its 39,043 events involve a run that is not high-confidence |
 | Supply vs schedule | **measured, matching-free** | counts only |
-| Corrected GTFS | **experimental** | 9,636 trips retimed; the MobilityData validator has not been run on it |
+| Corrected GTFS | **experimental** | 9,636 trips retimed; 0 validator errors, 65 new speed warnings (see below) |
 | "Route X is wrong by N min" headline | **anecdote** | one route-hour, 3 trips, the largest of many |
 
 ## Input
@@ -89,6 +89,13 @@ The median route has 1.17 live starts per scheduled start. The Delhi feed issues
 | Merge reissued trip_ids (same vehicle and route, at most 10 min and 300 m from the previous sighting) | 34,834 blocks to 34,671 runs (163 merged; 150 m: 132; 600 m: 205). Far fewer than the earlier count of quick successors suggested: most keys that start soon after another one on the same route are separate trips. |
 | Ghosts without the matcher | 3,733 ghosts (matcher-based) to 2,239. 53.7% of the old ghosts had an unmatched same-route run nearby; the new rule does not use matching. |
 
+## Corrected GTFS, checked with the MobilityData validator 7.1.0
+
+0 errors. 114,226 warnings, all but 65 identical in the source feed (`equal_shape_distance_same_coordinates` 102,802; `mixed_case_recommended_field` 8,223;
+`route_long_name_contains_short_name` 2,574; `route_short_name_too_long` 444; `stop_too_far_from_shape` 81; `stops_match_shape_out_of_order` 34;
+`missing_feed_contact_email_and_url` 2; `more_than_one_entity` 1). The 65 that the retiming adds are `fast_travel_between_consecutive_stops`
+(180 to 250 km/h between two stops, on 65 of 2.7 million stop pairs): the observed segment time was too short. Not fixed.
+
 ## Known limits
 
 1. **Different-route fits.** 2,660 live keys (21.6% of those that did not snap) fit a different route than their own route_id,
@@ -105,8 +112,11 @@ The median route has 1.17 live starts per scheduled start. The Delhi feed issues
    along the shape (17% of the extra runs). The fit check still applies, but stop times near a jump are less reliable.
 6. **Fit check dropping long runs.** The p90 residual limit of 300 s drops 6% of pairs of 10 stops or fewer and 50% of pairs of 40 to 80 stops.
 7. **One run of 4.8 h on one day.** No claim about other days, the night, or the whole week. 6,136 live keys started before the recording began.
-8. **Not verified.** The MobilityData GTFS validator has not been run on the corrected feed. Docker and the Redpanda path have not been run.
+8. **Not verified.** Docker, the Redpanda path and the Dagster schedule have not been run.
    No ground truth for which trip a bus really served exists in this data, so matching accuracy itself has not been measured.
+
+9. **The feed thins out.** Vehicles reporting fall from about 6,200 to 3,800 over the recording and silent vehicles peak near 1,200,
+   so ghost leads rise from 111 in the first half hour to 361 at 13:00. Part of that is the feed, not the timetable.
 
 ## Reproduce
 

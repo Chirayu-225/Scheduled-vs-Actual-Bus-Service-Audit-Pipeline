@@ -1,185 +1,125 @@
-# Bus Schedule vs Reality Audit Pipeline
+# Bus Schedule vs Reality Audit
 
-Compares the published bus timetable (static GTFS) with live bus GPS (GTFS-RT) and finds where the
-timetable is wrong. It then publishes a **corrected timetable** that uses the observed travel times.
+Delhi publishes a bus timetable (static GTFS) and a live feed of bus positions (GTFS-RT), but nobody checks one against the other.
+This pipeline records the live feed, lines it up with the timetable, and shows where the timetable and the street disagree.
+It also writes a corrected GTFS zip that uses the observed running times.
 
-What it finds:
+![Overview](docs/img/1-overview.png)
 
-| Finding | Definition |
+## What it found on a real recording
+
+4.8 hours of the Delhi feed (2026-12-18, 10:09 to 14:56 IST, 548 polls, 6,385 vehicles) against the static feed (80,357 trips).
+Full numbers, labels and limits are in [RESULTS.md](RESULTS.md). The three that matter most, with their caveats:
+
+| Number | Caveat |
 |---|---|
-| **Ghost trips** | Scheduled trips that no bus ran (with a confidence level) |
-| **Bunching** | Buses on the same route closer than 25% of the scheduled headway |
-| **Delay / on-time %** | Per route, stop and hour (on time = 1 min early to 5 min late) |
-| **Schedule drift** | Segments and hours where real travel time differs from the timetable |
-| **Feed health** | Message lag, silent buses, duplicates, GPS jumps |
+| **1.32 live trip starts per scheduled start** (27,333 against 20,738 on audited routes) | Needs no matching. But the feed issues more trip_ids than the timetable has trips, so a high count does not prove the timetable is kept. |
+| **25.7% of arrivals on time**, 45.5% late by more than 5 min (median +250 s) | Only the 2,160 runs (10.5%) that were matched with high confidence. They are biased towards buses first seen at the terminus. Indicative, not a network-wide figure. |
+| **2,239 ghost leads** (scheduled trips with no live trip start nearby) | Experimental. 92% sit on a route where some bus was seen within 30 minutes, so many are a feed that does not carry every bus, not a cancelled trip. |
 
-Main output: `data/output/corrected_gtfs_latest.zip`. It is a valid GTFS feed that is re-timed with
-the observed median segment times, plus `timetable_changes.csv`.
+The corrected timetable retimes 9,636 trips. The MobilityData validator (7.1.0) finds 0 errors and 114,226 warnings in it. Nearly all
+come from the source feed; 65 are new (`fast_travel_between_consecutive_stops`, from over-short observed segments).
 
-All tools are free and open source. Everything runs on a laptop.
-
----
+More pages: [supply by route and hour](docs/img/2-supply.png), [ghost leads](docs/img/3-ghost-leads.png),
+[before and after timetable](docs/img/4-before-after.png), [feed health](docs/img/5-feed-health.png).
 
 ## Architecture
 
-```
- GTFS-RT feed (10 s)            Static GTFS zip
- (Delhi OTD / mock / replay)    (routes, stops, shapes, timetable)
-        │                                 │
-        ▼                                 │
- poller ──► Redpanda (optional) ──► consumer
-        │                                 │
-        ▼                                 │
- BRONZE  Parquet, dt=/hour= partitions    │
-        │   dedupe · stale · bbox · GPS jumps (DuckDB + pandas, Pandera checks)
-        ▼                                 │
- SILVER  clean positions ◄────────────────┤
-        │   snap to shape (Shapely STRtree) · split runs · stop passage times
-        │   match runs to trips (trip_id from feed, or inferred one-to-one)
-        ▼                                 │
- GOLD    stop_arrivals · ghost_trips · bunching · drift · on-time · feed_health
-        │
-        ├──► corrected GTFS zip (+ built-in checks, MobilityData validator script)
-        ├──► FastAPI   (scorecards, alerts, downloads, mock live feed)
-        ├──► Streamlit (replay map, scorecards, ghost trips, feed health)
-        └──► Dagster   (assets + nightly schedule at 02:30 IST)
+```mermaid
+flowchart LR
+    RT["GTFS-RT feed<br/>(Delhi Transport Stack)"] --> P["poller<br/>30 s, retry, x-api-key"]
+    P -->|optional| K[("Redpanda")]
+    K --> C[consumer]
+    P --> B
+    C --> B[("Bronze<br/>raw Parquet")]
+    B -->|dedupe, stale, bbox,<br/>GPS jumps, degraded polls| S[("Silver<br/>clean positions")]
+    G["Static GTFS zip"] --> A
+    S --> A["Snap to shapes, build runs,<br/>match runs to trips"]
+    A --> Y[("Gold<br/>arrivals, supply, ghosts,<br/>bunching, drift, on-time")]
+    Y --> O["Corrected GTFS zip"]
+    Y --> API[FastAPI]
+    Y --> D[Streamlit]
+    Y --> DG[Dagster]
 ```
 
-### Key design points
+Design points:
 
-- **Trip inference.** Many buses send no `trip_id`. The pipeline splits each bus's GPS track where it
-  turns back at a terminal (a reversal of more than 200 m, so GPS noise at stops does not split a
-  trip). It picks the shape with the most forward progress. Then it matches each run to one scheduled
-  trip, best match first. Early matches cost more because buses are seldom very early.
-- **Stop passage time.** The distance along the shape is made monotonic (buses do not go backwards;
-  GPS noise does), then interpolated at each stop. The origin uses the last time at the stop
-  (departure), not the first.
-- **Ghost confidence.** If a very late bus has no `trip_id`, it can be matched to the next slot. The
-  ghost **count** stays right, but the slot can be wrong. Those ghosts are `medium`. All others are `high`.
-- **Coverage gaps are not ghosts.** Routes with no live data at all are not reported as ghosts
-  (in Delhi, not all buses are in the open feed).
-- **Feeds without shapes.txt** are supported. Patterns come from the stop order.
+- **Medallion layers.** Bronze keeps what the feed sent; silver removes duplicates, stale points, GPS jumps, future timestamps and degraded polls; gold holds the audit tables.
+- **Matching is the hard part.** Delhi live trip_ids are `ADDED` trips and never equal a static trip_id. A run is matched on the feed's route and start_time, one-to-one per route and day, then checked with a robust offset-and-drift fit. Only matches that were first seen near the trip's start and under half a headway away are called high confidence.
+- **Matching-free measures first.** The supply ratio and the ghost rule do not depend on matching.
+- **Everything is labelled.** Each trip-level number says whether it is high-confidence or experimental.
 
----
+## Quickstart (simulator, no API key)
 
-## Quick start (offline, no API key)
-
-```bash
-python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -e ".[all]"
-
-bus-audit simulate      # synthetic city: static GTFS + 5 h recorded GTFS-RT feed with faults
-bus-audit replay        # recorded feed -> bronze Parquet
-bus-audit run           # silver -> gold -> corrected GTFS, prints a summary
-pytest                  # 16 tests, about 10 s
-```
-
-**Windows:** `make` is usually not installed. Run the same three steps with PowerShell:
+One command builds a synthetic city, replays a recorded feed, runs the pipeline and prints a summary.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\demo.ps1
 ```
 
-The script writes to `data\demo` and clears that folder on each run. To view those results, set
-`$env:BUS_AUDIT_DATA_DIR = "data\demo"` before you start the API or the dashboard.
+On Linux, macOS or WSL: `make demo`. Setup first: `python -m venv .venv`, activate it, `pip install -e ".[all]"`.
+The script writes to `data\demo` and clears only that folder. `make demo` deletes the whole `data/` folder, so keep any real feed elsewhere.
 
-Note: `make demo` deletes the whole `data/` folder, and `bus-audit simulate` overwrites
-`data/static/gtfs.zip`. Keep a copy of any real feed or recording outside those paths.
+Open the results (use `export` instead of `$env:` on Linux):
 
-The simulator injects ghost trips, late starts (bunching), a route that is 50% slower than its
-timetable from 17:00 to 20:00, a route that runs early, GPS noise and jumps, duplicates, silent
-buses, and missing trip IDs. The tests check that the pipeline finds them.
-
-Then look at the results:
-
-```bash
-bus-audit serve                                   # http://127.0.0.1:8000/docs
-streamlit run src/bus_audit/dashboard/app.py      # http://localhost:8501
-make dagster                                      # http://localhost:3000
+```powershell
+$env:BUS_AUDIT_DATA_DIR = "data\demo"
+.\.venv\Scripts\python -m streamlit run src\bus_audit\dashboard\app.py
 ```
 
-### Live-feed demo without an API key
+The simulator injects ghost trips, late starts that bunch, a route 50% slower than its timetable in the evening peak, a route that runs early,
+GPS noise, duplicates, silent buses and missing trip ids. The tests check that the pipeline finds them.
 
-```bash
-bus-audit serve --mock-speed 10 &                 # serves the recorded feed at 10x speed
-bus-audit --data-dir data_live poll \
-  --url http://127.0.0.1:8000/mock/VehiclePositions.pb --record
-```
+## Real data
 
-### Docker
-
-```bash
-docker compose up --build                         # seed data + API :8000 + dashboard :8501 + Dagster :3000
-docker compose --profile stream up --build        # also Redpanda + poller + consumer
-```
-
----
-
-## Real Delhi data
-
-1. Register at <https://otd.delhi.gov.in> to get a real-time API key, and download the static GTFS.
-2. Save the static zip as `data/static/gtfs.zip`.
-3. Put the key in `.env` (copy `.env.example`; `.env` is git-ignored), then record:
-   ```bash
-   bus-audit poll                   # polls every 30 s, writes data/bronze, leave it running for days
-   bus-audit run
+1. Register at [delhi.transportstack.in](https://delhi.transportstack.in) for an API key, download the static GTFS, and save it as `data/static/gtfs.zip`.
+   Set the feed address the portal gives you in `BUS_AUDIT_RT_URL`.
+2. Copy `.env.example` to `.env` and put the key in `BUS_AUDIT_API_KEY`. The key is sent in the `x-api-key` header, never in the URL, and is removed from logs.
+3. Record for a few hours or days. This polls every 30 s, retries with backoff, skips bad responses, logs one line per poll and rotates the log:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\record.ps1
    ```
-   On Windows: `powershell -ExecutionPolicy Bypass -File scripts\record.ps1`. The key is sent in the
-   `x-api-key` header and is removed from all logs. Network errors are retried with backoff (30 s up
-   to 5 min); a bad response is logged and skipped. One log line per poll goes to the console and to
-   `data/logs/poll.log` (rotating, 5 MB x 10 files). Add `--record` (or `-Raw`) to also keep raw
-   payloads for `bus-audit replay`.
-4. For the demo, run on the recorded bronze data (or on `.pbstream` files with `bus-audit replay`). Do not depend on the
-   live feed while judges watch.
+   Ctrl+C flushes what is buffered to `data/bronze` and exits cleanly.
+4. Build the results, then open the dashboard (see above, without `BUS_AUDIT_DATA_DIR`):
+   ```powershell
+   .\.venv\Scripts\bus-audit run
+   ```
 
-The first run builds the route patterns (about 3500 for Delhi) and caches them in `data/cache/` as Parquet,
-keyed by the SHA-256 of `gtfs.zip`. Later runs skip `shapes.txt` and the build. A new static zip gets a new
-cache automatically; deleting `data/cache/` is always safe.
+**Never commit `data/` or `.env`.** Both are in `.gitignore`. The first run caches the route patterns in `data/cache/`, keyed by the hash of the zip.
+A full run on the 4.8 h recording took about 15 minutes and 3 GB of memory.
 
-Full GTFS check: `scripts/validate_gtfs.sh data/output/corrected_gtfs_latest.zip` (needs Java 17+).
+## Tests and CI
 
----
+```powershell
+.\.venv\Scripts\python -m pytest          # 88 tests, about 20 s
+.\.venv\Scripts\python -m ruff check src tests
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the same two commands on every push. The tests include an end-to-end simulator run that checks
+ghosts, bunching, drift and the corrected GTFS, a test of every dashboard page, the poller (key never logged, Ctrl+C), and hand-built matching cases.
+
+To check a corrected feed with the MobilityData validator (needs Java 17 or newer, downloads the validator jar on first use):
+
+```powershell
+bash scripts/validate_gtfs.sh data/output/corrected_gtfs_latest.zip
+```
 
 ## API
 
-| Endpoint | Returns |
-|---|---|
-| `GET /summary` | Headline, on-time %, ghost and bunching counts, data quality |
-| `GET /routes` | Scorecard for each route |
-| `GET /routes/{route_id}/scorecard` | On-time and drift by hour |
-| `GET /alerts/bunching?route_id=` | Bunching incidents, newest first |
-| `GET /ghost-trips?confidence=high` | Ghost trips |
-| `GET /drift?level=trip\|segment` | Schedule drift |
-| `GET /feed-health` | Lag, silent buses, missing trip IDs per 5 min |
-| `GET /corrected-gtfs` | Download the corrected GTFS zip |
-| `GET /mock/VehiclePositions.pb` | Recorded feed served as a live GTFS-RT endpoint |
+`bus-audit serve` (http://127.0.0.1:8000/docs): `/summary`, `/routes`, `/routes/{id}/scorecard`, `/alerts/bunching`, `/ghost-trips`,
+`/drift`, `/feed-health`, `/corrected-gtfs`, and `/mock/VehiclePositions.pb` (the recorded feed as a live endpoint for offline demos).
 
----
+## Not done
 
-## Project layout
+- **Docker, Redpanda and Dagster:** `docker-compose.yml`, the Redpanda path (poller to consumer) and the Dagster schedule have not been run. Docker is not installed on the author's machine.
+- **Matching accuracy:** there is no ground truth for which trip a bus served, so matching accuracy is not measured.
+- **One recording:** 4.8 hours on one day. No claim about other days or the night.
+- **Known limits** (different-route fits, reversed direction labels, first-seen start times, partial feed coverage) are in [RESULTS.md](RESULTS.md).
 
-```
-src/bus_audit/
-  config.py               settings (env vars: BUS_AUDIT_*)
-  gtfs_static.py          GTFS loader, route patterns, timetable expansion
-  geo.py                  local projection, haversine
-  ingest/                 decode, bronze writer, poller, Redpanda consumer, replay, simulator
-  transform/clean.py      bronze -> silver
-  transform/arrivals.py   snapping, run splitting, stop passages, trip matching
-  analytics/metrics.py    ghost trips, bunching, drift, on-time, feed health
-  output/corrected_gtfs.py
-  quality/                Pandera schemas, GTFS checks
-  api/app.py              FastAPI
-  dashboard/app.py        Streamlit
-  orchestration/          Dagster assets and schedule
-  pipeline.py, cli.py
-tests/                    unit, end-to-end (fault detection), API, Dagster
-```
+See [docs/WRITEUP.md](docs/WRITEUP.md) for what was found and what was got wrong along the way.
 
-## Limits
+## Data credit
 
-- If no `trip_id` is in the feed and a bus is later than the headway, the matched slot can be wrong
-  (shown as `medium` confidence).
-- The corrected timetable uses the median of at least 3 samples for each segment and hour. Segments with
-  less data keep the published time.
-- One local projection per feed. This is accurate inside one city, not across a country.
+Static GTFS and real-time vehicle positions come from the Delhi Transport Stack (delhi.transportstack.in).
+**Read its Data User Agreement before you use or share the data.** This repository does not contain any of that data: `data/` is git-ignored,
+and the screenshots show only aggregate results. The audit covers the buses that appear in the open feed.
