@@ -32,6 +32,13 @@ def parse_gtfs_time(value) -> float:
     return int(h) * 3600 + int(m) * 60 + int(s)
 
 
+def parse_gtfs_times(values: pd.Series) -> np.ndarray:
+    """parse_gtfs_time for a whole column. Times repeat a lot, so each distinct value is parsed once."""
+    codes, uniques = pd.factorize(values)  # missing values get code -1
+    parsed = np.array([parse_gtfs_time(u) for u in uniques] + [np.nan], dtype=float)
+    return parsed[codes]  # index -1 is the last element: NaN
+
+
 def format_gtfs_time(seconds: float) -> str:
     seconds = int(round(seconds))
     return f"{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
@@ -76,8 +83,8 @@ class StaticGTFS:
 
         st = tables["stop_times"].copy()
         st["stop_sequence"] = st["stop_sequence"].astype(int)
-        st["arrival_s"] = st["arrival_time"].map(parse_gtfs_time)
-        st["departure_s"] = st["departure_time"].map(parse_gtfs_time)
+        st["arrival_s"] = parse_gtfs_times(st["arrival_time"])
+        st["departure_s"] = parse_gtfs_times(st["departure_time"])
         st["arrival_s"] = st["arrival_s"].fillna(st["departure_s"])
         st["departure_s"] = st["departure_s"].fillna(st["arrival_s"])
         self.stop_times = st.sort_values(["trip_id", "stop_sequence"]).reset_index(drop=True)
