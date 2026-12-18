@@ -19,13 +19,11 @@ def render() -> None:
         return
     td = ui.table("trip_drift")
     routes = sorted(sup["route_id"].unique())
-    best = None
-    if not td.empty:
-        both = td[td["route_id"].isin(routes)].groupby("route_id")["trips"].sum()
-        best = both.idxmax() if len(both) else None
-    first = best if best is not None else sup.groupby("route_id")["scheduled_starts"].sum().idxmax()
+    first = sup.groupby("route_id")["live_starts"].sum().idxmax()
     routes = [first] + [r for r in routes if r != first]
     route = st.selectbox("Route", routes, format_func=lambda r: f"{ui.route_label(r)}  (id {r})")
+    if route == first:
+        st.caption("Showing the route with the most live trips. Pick another to compare.")
     tab_supply, tab_time = st.tabs(["Supply", "Timetable"])
     with tab_supply:
         supply_tab(sup[sup["route_id"] == route])
@@ -78,9 +76,9 @@ def timetable_tab(d: pd.DataFrame) -> None:
     w = out["Trips seen"].clip(lower=1)
     pub, obs = np.average(out["Published"], weights=w), np.average(out["Observed"], weights=w)
     ui.kpi_row([
-        dict(label="Published running time", value=ui.fmt_min(pub), caption="end to end, as scheduled", help=ui.HELP["timetable"],
+        dict(label="Published time", value=ui.fmt_min(pub), caption="end to end, as scheduled", help=ui.HELP["timetable"],
              kind="experimental"),
-        dict(label="Observed running time", value=ui.fmt_min(obs), caption=f"from {int(out['Trips seen'].sum())} trips",
+        dict(label="Observed time", value=ui.fmt_min(obs), caption=f"from {int(out['Trips seen'].sum())} trips",
              kind="experimental"),
         dict(label="Difference", value=ui.fmt_signed_min(obs - pub), caption="observed minus published", kind="experimental"),
     ])
@@ -93,11 +91,16 @@ def timetable_tab(d: pd.DataFrame) -> None:
         strokeDash=alt.StrokeDash("Series:N", scale=alt.Scale(domain=["Published", "Observed", "Corrected"],
                                                               range=[[1, 0], [1, 0], [6, 3]]), legend=None),
         tooltip=["hour:O", "Series:N", alt.Tooltip("min:Q", format=".1f")])
-    ui.chart(c)
+    last = long[long["hour"] == long["hour"].max()]
+    labels = alt.Chart(last).mark_text(align="left", dx=8, font="Inter", fontSize=12, fontWeight=600).encode(
+        x=alt.X("hour:O"), y="min:Q", text="Series:N",
+        color=alt.Color("Series:N", scale=alt.Scale(domain=["Published", "Observed", "Corrected"],
+                                                    range=[p["grey"], p["accent"], p["warm"]]), legend=None))
+    ui.chart(c + labels)
     gap = (out["Observed"] - out["Published"])
     worst = gap.abs().idxmax()
     ui.takeaway(f"At {int(worst):02d}:00 buses took {abs(gap[worst]):.1f} min {'longer' if gap[worst] >= 0 else 'less'} than published "
-                f"(seen on {int(out.loc[worst, 'Trips seen'])} trips).", "experimental")
+                f"(seen on {int(out.loc[worst, 'Trips seen'])} trip{'s' if int(out.loc[worst, 'Trips seen']) != 1 else ''}).", "experimental")
     with st.expander("Table by hour"):
         t = out.assign(Difference=gap).round(1).reset_index().rename(columns={"hour": "Hour"})
         st.dataframe(t, hide_index=True, width="stretch")
