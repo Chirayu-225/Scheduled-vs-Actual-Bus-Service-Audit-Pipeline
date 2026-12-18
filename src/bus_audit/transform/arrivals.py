@@ -13,6 +13,8 @@ Steps
 
 from __future__ import annotations
 
+import logging
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -26,6 +28,8 @@ from scipy.optimize import linear_sum_assignment
 from ..config import Settings
 from ..gtfs_static import Pattern, StaticGTFS, parse_gtfs_time
 from ..quality.schemas import arrivals_schema, validate
+
+log = logging.getLogger(__name__)
 
 BLOCK_GAP_S = 600
 REVERSAL_M = 200.0
@@ -108,6 +112,7 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
     trip_shape = gtfs.trips.set_index("trip_id")["shape_id"].to_dict()
     max_off = settings.max_snap_offset_m
     runs: list[Run] = []
+    skipped: Counter = Counter()  # why a block of positions did not become a run (logged at the end)
     pos = pos.sort_values(["vehicle_id", "ts"])
     for vehicle_id, v in pos.groupby("vehicle_id", sort=False):
         trip_key = v["trip_id"].fillna("")
@@ -133,6 +138,7 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
                     x0, y0 = gtfs.proj.to_xy(lat[len(lat) // 2], lon[len(lon) // 2])
                     cands = gtfs.nearby_patterns(float(x0), float(y0), max_off)
                 if not cands:
+                    skipped["no shape for the route or nearby"] += 1
                     continue
                 d0, _ = _project(gtfs, cands[0], lat, lon)
                 pieces = []
@@ -140,22 +146,27 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
                 # Without a trip_id the vehicle's track is cut at reversals, as before.
                 for idx in ([np.arange(len(blk))] if keyed else _split_by_direction(d0)):
                     if len(idx) < 3:
+                        skipped["fewer than 3 points"] += 1
                         continue
-                    best, best_prog = None, 0.0
+                    best, best_prog, any_fit = None, 0.0, False
                     for p in cands:
                         d, off = _project(gtfs, p, lat[idx], lon[idx])
                         ok = off <= max_off
                         if ok.mean() < 0.8:
                             continue
+                        any_fit = True
                         prog = d[ok][-1] - d[ok][0]
                         if prog > best_prog:
                             best, best_prog = p, prog
                     if best is not None and best_prog >= min(1000.0, 0.3 * best.line.length):
                         pieces.append((idx, best))
+                    else:
+                        skipped["moves too little along a shape" if any_fit else "off every shape of its route"] += 1
             for idx, pattern in pieces:
                 d, off = _project(gtfs, pattern, lat[idx], lon[idx])
                 ok = off <= max_off
                 if ok.sum() < 3:
+                    skipped["fewer than 3 points near the shape"] += 1
                     continue
                 runs.append(
                     Run(
@@ -173,6 +184,7 @@ def build_runs(pos: pd.DataFrame, gtfs: StaticGTFS, settings: Settings) -> list[
                         live_trip_id=live_trip,
                     )
                 )
+    log.info("built %d runs; blocks not turned into runs: %s", len(runs), dict(skipped))
     return runs
 
 
