@@ -35,6 +35,7 @@ END_TOL_M = 40.0
 MAX_MATCH_S = 1800  # a run and a trip more than 30 min apart in start time are not the same trip
 MAX_SPREAD_S = 600  # p90 - p10 of (observed - scheduled) over a pair's shared stops; more = not the same trip
 MIN_COMMON_STOPS = 3
+MAX_DELAY_S = 7200  # no stop of a pair may be observed more than 2 h from its schedule (the arrivals schema limit)
 MATCH_COLUMNS = ["run_id", "trip_id", "service_date", "match_score_s", "start_gap_s", "spread_s", "match_confidence",
                  "match_basis", "match_status"]
 EARLY_LIMIT_S = 180
@@ -283,7 +284,7 @@ def trip_headways(trips: pd.DataFrame) -> np.ndarray:
 
 def _pair_stats(pairs: pd.DataFrame, passages: pd.DataFrame, sched_ts: pd.DataFrame) -> pd.DataFrame:
     """For each (run_id, service_date, trip_id): how many stops the two share and how (observed - scheduled) varies."""
-    cols = ["run_id", "service_date", "trip_id", "n_common", "med_abs_s", "spread_s"]
+    cols = ["run_id", "service_date", "trip_id", "n_common", "med_abs_s", "spread_s", "max_abs_s"]
     if pairs.empty:
         return pd.DataFrame(columns=cols)
     need = pairs[["service_date", "trip_id"]].drop_duplicates()
@@ -295,7 +296,7 @@ def _pair_stats(pairs: pd.DataFrame, passages: pd.DataFrame, sched_ts: pd.DataFr
     for (run_id, day, trip_id), d in m.groupby(["run_id", "service_date", "trip_id"], sort=False)["delta"]:
         v = d.to_numpy()
         spread = float(np.percentile(v, 90) - np.percentile(v, 10)) if len(v) >= MIN_COMMON_STOPS else np.nan
-        rows.append((run_id, day, trip_id, len(v), float(np.median(np.abs(v))), spread))
+        rows.append((run_id, day, trip_id, len(v), float(np.median(np.abs(v))), spread, float(np.abs(v).max())))
     out = pd.DataFrame(rows, columns=cols)
     return pairs[["run_id", "service_date", "trip_id"]].merge(out, how="left", on=["run_id", "service_date", "trip_id"]).fillna({"n_common": 0})
 
@@ -310,7 +311,8 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
                     one-to-one minimum-cost assignment of runs to scheduled trips on the start-time
                     difference, at most MAX_MATCH_S. A pair is then checked: the spread (p90 - p10) of
                     (observed - scheduled) over the stops they share must be at most MAX_SPREAD_S, otherwise
-                    the run stays unmatched. Confidence is high only when the start gap is under half the
+                    the run stays unmatched, and so does one with a stop more than MAX_DELAY_S (2 h) from its
+                    schedule (a stale start_time). Confidence is high only when the start gap is under half the
                     scheduled headway, and medium otherwise;
       observed_times the feed gives no start_time: the trip whose times best fit the observed ones
                     (older feeds and the simulator; confidence medium).
@@ -396,6 +398,12 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
         pairs = pairs.merge(st, on=["run_id", "service_date", "trip_id"], how="left").merge(
             trips[["service_date", "trip_id", "headway_s"]], on=["service_date", "trip_id"], how="left")
         for r in pairs.itertuples():
+            if r.n_common == 0:
+                done(r.run_id, gap=r.gap_s, status="no_common_stops")
+                continue
+            if r.max_abs_s > MAX_DELAY_S:  # the start_time is stale: the bus is hours away from this trip's schedule
+                done(r.run_id, gap=r.gap_s, spread=r.spread_s, status="implausible_delay")
+                continue
             if not np.isnan(r.spread_s) and r.spread_s > MAX_SPREAD_S:
                 done(r.run_id, gap=r.gap_s, spread=r.spread_s, status="spread_too_large")
                 continue

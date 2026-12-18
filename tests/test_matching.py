@@ -266,3 +266,10 @@ def test_feed_trip_id_is_high_confidence_and_observed_time_matches_are_medium():
     forced = match_runs(_passages(8 * 3600, tagged="A_0900"), sched)
     assert _status(forced)[1] == "high"
     assert _status(match_runs(_passages(9 * 3600 + 60), sched))[1] == "medium"
+
+
+def test_a_pair_hours_away_from_its_schedule_is_unmatched_even_with_no_spread():
+    sched = _sched([("A_0800", "R_A", 8 * 3600)])
+    stale = _passages(8 * 3600 + 3 * 3600, live_route="R_A", live_start_s=8 * 3600)  # a steady 3 h delay
+    m = match_runs(stale, sched)
+    assert _status(m)[0] is None and _status(m)[2] == "implausible_delay"
