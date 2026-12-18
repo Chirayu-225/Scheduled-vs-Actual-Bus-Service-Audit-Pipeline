@@ -21,7 +21,9 @@ from ..gtfs_static import StaticGTFS, format_gtfs_time
 
 def correct_stop_times(gtfs: StaticGTFS, seg: pd.DataFrame, min_samples: int) -> tuple[pd.DataFrame, pd.DataFrame]:
     st = gtfs.stop_times.merge(gtfs.trips[["trip_id", "shape_id"]], on="trip_id", how="left")
-    good = seg[seg["samples"] >= min_samples]
+    # An observed segment time of 0 or less is impossible (it comes from stops snapped to the same point,
+    # or an origin stop that the bus left late). Using it would make times go backwards, so keep the published time.
+    good = seg[(seg["samples"] >= min_samples) & (seg["obs_median_s"] > 0)]
     lookup = {(r.shape_id, r.from_stop_id, r.to_stop_id, int(r.hour)): float(r.obs_median_s) for r in good.itertuples()}
     if not lookup:
         report = pd.DataFrame(columns=["trip_id", "shape_id", "old_end", "new_end", "change_s", "segments_changed"])

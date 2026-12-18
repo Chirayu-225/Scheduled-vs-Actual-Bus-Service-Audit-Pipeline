@@ -69,3 +69,22 @@ def test_feed_health(sim_settings):
     assert len(h) > 10 and (h["silent_pct"] >= 0).all()
     assert summary["quality"]["gps_jumps_removed"] > 0
     assert summary["quality"]["duplicates_removed"] > 0
+
+
+def test_correction_ignores_segments_with_a_non_positive_observed_time(sim_settings):
+    import pandas as pd
+
+    from bus_audit.gtfs_static import StaticGTFS
+    from bus_audit.output.corrected_gtfs import correct_stop_times
+
+    settings, _, _ = sim_settings
+    gtfs = StaticGTFS.from_zip(settings.static_gtfs, tz=settings.timezone)
+    trip = gtfs.stop_times.sort_values(["trip_id", "stop_sequence"]).groupby("trip_id").head(2).iloc[:2]
+    first, second = trip.iloc[0], trip.iloc[1]
+    shape = gtfs.trips.set_index("trip_id").loc[first["trip_id"], "shape_id"]
+    hour = int(first["departure_s"] // 3600) % 24
+    seg = pd.DataFrame([{"shape_id": shape, "from_stop_id": first["stop_id"], "to_stop_id": second["stop_id"],
+                         "hour": hour, "samples": 10, "obs_median_s": -200.0}])
+    out, _ = correct_stop_times(gtfs, seg, min_samples=3)
+    new = out[out["trip_id"] == first["trip_id"]].sort_values("stop_sequence")
+    assert new["arrival_time"].tolist() == gtfs.tables["stop_times"].query("trip_id == @first.trip_id").sort_values("stop_sequence")["arrival_time"].tolist()
