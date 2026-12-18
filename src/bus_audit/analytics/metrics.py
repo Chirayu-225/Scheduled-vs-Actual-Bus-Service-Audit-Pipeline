@@ -158,6 +158,24 @@ def coverage_by_agency(sched: pd.DataFrame, routes: pd.DataFrame, covered: set, 
     return out
 
 
+def supply_vs_schedule(sched: pd.DataFrame, live: pd.DataFrame, covered: set, window: tuple[int, int], tz: str) -> pd.DataFrame:
+    """Matching-free check: per covered route and local hour, scheduled trips starting against distinct live
+    trip_ids starting, both inside the recorded range. Nothing is matched, so a gap here is a gap in the data
+    or the timetable, not a matcher error. live_per_scheduled is NaN for hours with nothing scheduled."""
+    lo, hi = window
+    trips = trip_table(sched)
+    trips = trips[trips["start_ts"].between(lo, hi) & trips["route_id"].isin(covered)]
+    trips = trips.assign(hour=_local_hour(trips["start_ts"], tz))
+    sc = trips.groupby(["route_id", "hour"]).size().rename("scheduled_starts")
+    lv = live[live["ref_ts"].between(lo, hi) & live["route_id"].isin(covered)].copy()
+    lv["key"] = lv["live_trip_id"].fillna(lv["vehicle_id"].astype(str) + "@" + lv["first_ts"].astype(str))
+    lv["hour"] = _local_hour(lv["ref_ts"], tz)
+    li = lv.groupby(["route_id", "hour"])["key"].nunique().rename("live_starts")
+    out = pd.concat([sc, li], axis=1).fillna(0).astype(int).reset_index()
+    out["live_per_scheduled"] = out["live_starts"] / out["scheduled_starts"].replace(0, np.nan)
+    return out
+
+
 def ghost_trips(arr: pd.DataFrame, sched: pd.DataFrame, live: pd.DataFrame, window: tuple[int, int]) -> pd.DataFrame:
     """Scheduled trips that nobody ran. A trip is a ghost only if
       - its route is covered (at least MIN_LIVE_RUNS live runs in the recording),
@@ -346,12 +364,13 @@ def run_metrics(settings: Settings, gtfs: StaticGTFS | None = None) -> dict:
     covered = covered_routes(live)
     ghosts = ghost_trips(arr, sched, live, window)
     coverage = coverage_by_agency(sched, gtfs.routes, covered, window)
+    supply = supply_vs_schedule(sched, live, covered, window, settings.timezone)
     events, incidents = bunching(arr, sched, settings)
     seg, trip_drift = segment_drift(arr, settings)
     health = feed_health(settings)
 
     for name, df in {
-        "on_time_route_hour": ontime, "ghost_trips": ghosts, "coverage_by_agency": coverage, "bunching_events": events,
+        "on_time_route_hour": ontime, "ghost_trips": ghosts, "coverage_by_agency": coverage, "supply_vs_schedule": supply, "bunching_events": events,
         "bunching_incidents": incidents, "segment_drift": seg, "trip_drift": trip_drift, "feed_health": health,
     }.items():
         df.to_parquet(gold / f"{name}.parquet", index=False)
@@ -380,6 +399,9 @@ def run_metrics(settings: Settings, gtfs: StaticGTFS | None = None) -> dict:
         "runs_high_confidence": int(m["run_id"].nunique()),
         **run_breakdown(arr, live),
         "routes_covered": len(covered),
+        "scheduled_starts": int(supply["scheduled_starts"].sum()),
+        "live_starts": int(supply["live_starts"].sum()),
+        "live_per_scheduled": round(float(supply["live_starts"].sum() / max(supply["scheduled_starts"].sum(), 1)), 2),
         "coverage_by_agency": coverage.to_dict("records"),
         "ghosts_by_confidence": ghosts["confidence"].value_counts().to_dict(),
         "ghosts_with_unmatched_same_route_run": int(ghosts_with_unmatched_run(ghosts, arr).sum()),

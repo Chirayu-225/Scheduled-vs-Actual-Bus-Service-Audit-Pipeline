@@ -102,3 +102,17 @@ def test_ghosts_next_to_an_unmatched_run_are_counted():
     ghosts = pd.DataFrame({"route_id": ["R", "R", "Q"], "sched_start_ts": [BASE + 6300, BASE + 60000, BASE + 6300],
                            "sched_end_ts": [BASE + 7000, BASE + 61000, BASE + 7000]})
     assert list(ghosts_with_unmatched_run(ghosts, arr)) == [True, False, False]
+
+
+def test_supply_vs_schedule_counts_starts_per_route_and_hour_without_matching():
+    from bus_audit.analytics.metrics import supply_vs_schedule
+
+    sched = pd.concat([_sched("R", [60, 70, 80, 130]), _sched("Q", [60])])  # R: three trips in hour 1, one in hour 2
+    live = pd.DataFrame({
+        "route_id": ["R"] * 6 + ["Q"], "vehicle_id": "V", "live_trip_id": ["a", "b", "c", "c", "d", None, "x"],
+        "ref_ts": [BASE + m * 60 for m in (61, 62, 75, 75, 130, 131, 61)], "first_ts": [BASE + m * 60 for m in (61, 62, 75, 75, 130, 131, 61)],
+    })
+    out = supply_vs_schedule(sched, live, {"R"}, WINDOW, "UTC").set_index(["route_id", "hour"])
+    assert sorted(out["scheduled_starts"]) == [1, 3]  # one hour has three scheduled starts, the next has one
+    assert out["scheduled_starts"].sum() == 4 and "Q" not in out.index.get_level_values(0)
+    assert out["live_starts"].sum() == 5  # a, b, c (listed twice, counted once), d and one trip without an id
