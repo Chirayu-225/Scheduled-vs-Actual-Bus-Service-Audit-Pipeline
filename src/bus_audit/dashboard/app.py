@@ -29,6 +29,7 @@ if summary is None:
     ui.no_results_state()
     st.stop()
 
+ui.brand()
 nav = st.navigation([
     st.Page(overview.render, title="Overview", icon=":material/dashboard:", url_path="overview", default=start == "Overview"),
     st.Page(routes.render, title="Routes", icon=":material/route:", url_path="routes", default=start == "Routes"),
@@ -36,5 +37,6 @@ nav = st.navigation([
     st.Page(methods.render, title="Data and Methods", icon=":material/menu_book:", url_path="methods",
             default=start == "Data and Methods"),
 ], position="sidebar")
+st.sidebar.markdown('<div class="bus bus-source">Source: Delhi Transport Stack</div>', unsafe_allow_html=True)
 ui.status_strip(summary)
 nav.run()
