@@ -252,10 +252,12 @@ def _trip_prior(keys: list, trip_route: np.ndarray, trip_start_s: np.ndarray, pr
     return allowed, penalty
 
 
-def _trip_table(sched: pd.DataFrame) -> pd.DataFrame:
+def trip_table(sched: pd.DataFrame) -> pd.DataFrame:
     """One row per scheduled trip: route, first departure (seconds and epoch) and the headway around it."""
+    if "direction_id" not in sched:
+        sched = sched.assign(direction_id="0")
     t = sched.groupby(["service_date", "trip_id"], sort=False).agg(
-        route_id=("route_id", "first"), shape_id=("shape_id", "first"),
+        route_id=("route_id", "first"), shape_id=("shape_id", "first"), direction_id=("direction_id", "first"),
         first_dep_s=("departure_s", "min"), start_ts=("sched_dep_ts", "min"), end_ts=("sched_arr_ts", "max"),
     ).reset_index()
     t["headway_s"] = trip_headways(t)
@@ -324,7 +326,7 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
         if col not in passages:
             passages = passages.assign(**{col: None})
     sched_ts = sched[["service_date", "trip_id", "stop_key", "sched_ts"]]
-    trips = _trip_table(sched)
+    trips = trip_table(sched)
 
     runs = passages.groupby("run_id", sort=False).agg(
         shape_id=("shape_id", "first"), tagged=("tagged_trip_id", "first"), live_route=("live_route_id", "first"),
