@@ -41,9 +41,10 @@ MAX_MATCH_S = 1800  # a run and a trip more than 30 min apart in start time are 
 MAX_DRIFT = 0.25  # |slope| of (observed - scheduled) against scheduled time, s per s: 15 s per minute is already a lot
 MAX_RESIDUAL_S = 300  # p90 of |residual| around that line: a constant offset and slow drift are fine, scatter is not
 MIN_COMMON_STOPS = 3
+MAX_ENTRY_OFFSET_S = 120  # for high confidence the run must be seen within 2 min (of schedule) of the trip's start
 MAX_DELAY_S = 7200  # no stop of a pair may be observed more than 2 h from its schedule (the arrivals schema limit)
 MATCH_COLUMNS = ["run_id", "trip_id", "service_date", "match_score_s", "start_gap_s", "spread_s", "drift_slope",
-                 "fit_residual_s", "match_confidence", "match_basis", "match_status"]
+                 "fit_residual_s", "entry_offset_s", "match_confidence", "match_basis", "match_status"]
 EARLY_LIMIT_S = 180
 EARLY_WEIGHT = 2.5
 
@@ -298,7 +299,8 @@ def trip_headways(trips: pd.DataFrame) -> np.ndarray:
 
 def _pair_stats(pairs: pd.DataFrame, passages: pd.DataFrame, sched_ts: pd.DataFrame) -> pd.DataFrame:
     """For each (run_id, service_date, trip_id): how many stops the two share and how (observed - scheduled) varies."""
-    cols = ["run_id", "service_date", "trip_id", "n_common", "med_abs_s", "spread_s", "max_abs_s", "drift_slope", "fit_residual_s"]
+    cols = ["run_id", "service_date", "trip_id", "n_common", "med_abs_s", "spread_s", "max_abs_s", "drift_slope", "fit_residual_s",
+            "first_sched_ts"]
     if pairs.empty:
         return pd.DataFrame(columns=cols)
     need = pairs[["service_date", "trip_id"]].drop_duplicates()
@@ -318,7 +320,8 @@ def _pair_stats(pairs: pd.DataFrame, passages: pd.DataFrame, sched_ts: pd.DataFr
                 resid = float(np.percentile(np.abs(v - (icpt + slope * x)), 90))
             else:  # every shared stop at one scheduled instant: only the offset can be judged
                 slope, resid = 0.0, float(np.percentile(np.abs(v - np.median(v)), 90))
-        rows.append((run_id, day, trip_id, len(v), float(np.median(np.abs(v))), spread, float(np.abs(v).max()), float(slope), resid))
+        rows.append((run_id, day, trip_id, len(v), float(np.median(np.abs(v))), spread, float(np.abs(v).max()), float(slope), resid,
+                     float(d["sched_ts"].min())))
     out = pd.DataFrame(rows, columns=cols)
     return pairs[["run_id", "service_date", "trip_id"]].merge(out, how="left", on=["run_id", "service_date", "trip_id"]).fillna({"n_common": 0})
 
@@ -336,7 +339,9 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
                     offset but a slope of at most MAX_DRIFT and a p90 residual of at most MAX_RESIDUAL_S, otherwise
                     the run stays unmatched ("poor_fit"). So does one with a stop more than MAX_DELAY_S (2 h) from
                     its schedule (a stale start_time). Confidence is high only when the start gap is under half the
-                    scheduled headway, and medium otherwise;
+                    scheduled headway, the fit was checked, and the run was first seen within MAX_ENTRY_OFFSET_S of the
+                    trip's scheduled start (the feed's start_time is about when the bus was first seen, so for a bus
+                    first seen mid-route it says nothing about punctuality); medium otherwise;
       observed_times the feed gives no start_time: the trip whose times best fit the observed ones
                     (older feeds and the simulator; confidence medium).
     """
@@ -363,10 +368,10 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
     used_trips: set[tuple] = set()
 
     def done(run_id, trip_id=None, day=None, score=np.nan, gap=np.nan, spread=np.nan, conf=None, basis=None, status="unmatched",
-             slope=np.nan, resid=np.nan):
+             slope=np.nan, resid=np.nan, entry=np.nan):
         result[run_id] = {"run_id": run_id, "trip_id": trip_id, "service_date": day, "match_score_s": score,
                           "start_gap_s": gap, "spread_s": spread, "drift_slope": slope, "fit_residual_s": resid,
-                          "match_confidence": conf, "match_basis": basis, "match_status": status}
+                          "entry_offset_s": entry, "match_confidence": conf, "match_basis": basis, "match_status": status}
 
     # 1) trip_id given by the feed and known to the static GTFS: forced
     tagged = runs[runs["tagged"].map(lambda t: isinstance(t, str) and t in static_trip_ids)]
@@ -421,9 +426,10 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
         pairs = pd.DataFrame(assigned, columns=["run_id", "service_date", "trip_id", "gap_s"])
         st = _pair_stats(pairs[["run_id", "service_date", "trip_id"]], passages, sched_ts)
         pairs = pairs.merge(st, on=["run_id", "service_date", "trip_id"], how="left").merge(
-            trips[["service_date", "trip_id", "headway_s"]], on=["service_date", "trip_id"], how="left")
+            trips[["service_date", "trip_id", "headway_s", "start_ts"]], on=["service_date", "trip_id"], how="left")
+        pairs["entry_offset_s"] = pairs["first_sched_ts"] - pairs["start_ts"]
         for r in pairs.itertuples():
-            fit = dict(slope=r.drift_slope, resid=r.fit_residual_s)
+            fit = dict(slope=r.drift_slope, resid=r.fit_residual_s, entry=r.entry_offset_s)
             if r.n_common == 0:
                 done(r.run_id, gap=r.gap_s, status="no_common_stops")
                 continue
@@ -433,7 +439,11 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
             if not np.isnan(r.fit_residual_s) and (abs(r.drift_slope) > MAX_DRIFT or r.fit_residual_s > MAX_RESIDUAL_S):
                 done(r.run_id, gap=r.gap_s, spread=r.spread_s, status="poor_fit", **fit)
                 continue
-            high = (not np.isnan(r.fit_residual_s)) and (not np.isnan(r.headway_s)) and r.gap_s < r.headway_s / 2
+            # The feed's start_time is about when the bus was first seen, not always when its trip began. A bus first
+            # seen part-way along the route matches a trip that starts "now" and looks early by the running time
+            # to where it is. Only a run seen near its origin can be graded high.
+            high = ((not np.isnan(r.fit_residual_s)) and (not np.isnan(r.headway_s)) and r.gap_s < r.headway_s / 2
+                    and r.entry_offset_s <= MAX_ENTRY_OFFSET_S)
             done(r.run_id, r.trip_id, r.service_date, r.gap_s, r.gap_s, r.spread_s, "high" if high else "medium",
                  "start_time", "matched", **fit)
             used_trips.add((r.service_date, r.trip_id))

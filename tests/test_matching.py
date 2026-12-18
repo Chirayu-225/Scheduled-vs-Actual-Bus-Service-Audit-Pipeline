@@ -307,3 +307,25 @@ def test_the_old_spread_rule_would_have_rejected_a_steady_long_drift():
     drift = _long_trip([0.15 * 300 * i for i in range(30)], n=30)  # 0 to 22 min late over 30 stops, a smooth slide
     assert drift["spread_s"].iloc[0] > 600  # the old limit on p90 - p10
     assert _status(drift)[2] == "matched"
+
+
+def test_a_run_first_seen_mid_route_is_not_high_confidence():
+    # two trips 20 min apart, so a 2 min start gap is well under half a headway; only where the bus is first seen differs
+    def run(first_stop: int):
+        stops = [f"L{i}" for i in range(10)]
+        start = 8 * 3600
+        rows = [{"service_date": DAY, "trip_id": t, "route_id": "R_A", "shape_id": "SH", "direction_id": "0", "stop_id": s,
+                 "stop_key": s, "stop_sequence": i + 1, "arrival_s": st + 300 * i, "departure_s": st + 300 * i,
+                 "sched_arr_ts": BASE + st + 300 * i, "sched_dep_ts": BASE + st + 300 * i}
+                for t, st in (("T0", start), ("T1", start + 1200)) for i, s in enumerate(stops)]
+        seen = list(range(first_stop, 10))
+        passages = pd.DataFrame({"run_id": "run1", "vehicle_id": "V1", "shape_id": "SH", "route_id": "R_A", "tagged_trip_id": None,
+                                 "live_route_id": "R_A", "live_start_s": start + 120, "live_start_date": None,
+                                 "stop_id": [stops[i] for i in seen], "stop_key": [stops[i] for i in seen], "pattern_idx": seen,
+                                 "obs_ts": [BASE + start + 120 + 300 * i for i in seen]})
+        return match_runs(passages, pd.DataFrame(rows))
+
+    from_origin, mid_route = run(0), run(4)
+    assert _status(from_origin)[1] == "high" and from_origin["entry_offset_s"].iloc[0] == 0
+    assert _status(mid_route)[0] == "T0" and _status(mid_route)[1] == "medium"
+    assert mid_route["entry_offset_s"].iloc[0] == 1200
