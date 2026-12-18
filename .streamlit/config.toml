@@ -1,0 +1,26 @@
+# Dashboard theme: one accent colour, neutral greys, light and dark. Colours keep text contrast at 4.5:1 or more.
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+
+[theme.light]
+primaryColor = "#1D4ED8"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F4F6"
+textColor = "#1F2430"
+borderColor = "#D1D5DB"
+
+[theme.dark]
+primaryColor = "#7AA2FF"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#171B24"
+textColor = "#E6E8EE"
+borderColor = "#2F3542"
