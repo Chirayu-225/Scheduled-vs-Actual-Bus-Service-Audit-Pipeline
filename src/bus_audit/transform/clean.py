@@ -14,6 +14,9 @@ from ..geo import haversine_m
 from ..quality.schemas import bronze_schema, silver_schema, validate
 
 STALE_LAG_S = 180
+FUTURE_TOLERANCE_S = 60  # same limit as the silver schema check
+DEGRADED_RATIO = 0.9  # a poll with fewer than this share of the usual entity count is degraded
+DEGRADED_WINDOW = 11  # "usual" = median entity count of this many neighbouring polls
 
 
 def read_bronze(bronze_dir: Path, dates: list[str] | None = None) -> pd.DataFrame:
@@ -31,8 +34,25 @@ def read_bronze(bronze_dir: Path, dates: list[str] | None = None) -> pd.DataFram
         con.close()
 
 
+def degraded_polls(raw: pd.DataFrame) -> pd.Series:
+    """feed_ts values of polls that carry far fewer vehicles than the polls around them.
+
+    A partial payload is not a real fall in the fleet: neighbouring polls differ by about 1%, a
+    degraded one by 20% or more. Such a poll is dropped as a whole.
+    """
+    per_poll = raw.groupby("feed_ts")["vehicle_id"].nunique().sort_index()
+    usual = per_poll.rolling(DEGRADED_WINDOW, center=True, min_periods=3).median()
+    return per_poll.index[(per_poll < DEGRADED_RATIO * usual).to_numpy()].to_series()
+
+
 def clean_positions(raw: pd.DataFrame, settings: Settings) -> tuple[pd.DataFrame, dict]:
     stats: dict[str, int] = {"bronze_rows": int(len(raw))}
+    stats["polls"] = int(raw["feed_ts"].nunique())
+    bad_polls = degraded_polls(raw)
+    stats["degraded_polls_excluded"] = int(len(bad_polls))
+    stats["degraded_poll_ts"] = [int(t) for t in bad_polls]
+    stats["degraded_rows_excluded"] = int(raw["feed_ts"].isin(bad_polls).sum())
+    raw = raw[~raw["feed_ts"].isin(bad_polls)]
     con = duckdb.connect()
     con.register("raw", raw)
     min_lon, min_lat, max_lon, max_lat = settings.bbox
@@ -48,6 +68,10 @@ def clean_positions(raw: pd.DataFrame, settings: Settings) -> tuple[pd.DataFrame
     stats["duplicates_removed"] = int(len(raw) - len(dedup))
 
     lag = dedup["feed_ts"] - dedup["ts"]
+    future = lag < -FUTURE_TOLERANCE_S  # a GPS clock ahead of the feed's own clock
+    stats["future_removed"] = int(future.sum())
+    dedup = dedup[~future]
+    lag = lag[~future]
     stale = lag > STALE_LAG_S
     stats["stale_removed"] = int(stale.sum())
     df = dedup[~stale]
