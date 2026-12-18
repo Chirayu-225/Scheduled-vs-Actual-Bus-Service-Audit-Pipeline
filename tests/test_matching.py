@@ -66,10 +66,10 @@ def test_unknown_route_falls_back_to_observed_times():
     assert _trip(m) == "A_0800"
 
 
-def test_start_time_far_from_every_trip_falls_back_to_observed_times():
+def test_start_time_far_from_every_trip_is_unmatched():
     sched = _sched([("A_0800", "R_A", 8 * 3600), ("A_0900", "R_A", 9 * 3600)])
     m = match_runs(_passages(8 * 3600 + 30, live_route="R_A", live_start_s=20 * 3600), sched)
-    assert _trip(m) == "A_0800"
+    assert m["trip_id"].isna().all() and m["match_status"].iloc[0] == "no_trip_within_30min"
 
 
 def test_missing_live_fields_behave_as_before():
@@ -200,3 +200,69 @@ def test_a_live_trip_id_is_one_run_even_if_the_bus_turns_back():
                         "ts": BASE + 30 * np.arange(len(d)), "start_time": "08:00:00", "start_date": "20261218"})
     runs = build_runs(pos, Gtfs(), S())
     assert len(runs) == 1 and runs[0].live_trip_id == "R_A_08_00_1"
+
+
+def _status(m: pd.DataFrame, run_id: str = "run1"):
+    row = m[m["run_id"] == run_id].iloc[0]
+    return row["trip_id"] if isinstance(row["trip_id"], str) else None, row["match_confidence"], row["match_status"]
+
+
+def test_start_time_gap_over_30_minutes_is_unmatched():
+    sched = _sched([("A_0800", "R_A", 8 * 3600)])
+    inside = match_runs(_passages(8 * 3600 + 1750, live_route="R_A", live_start_s=8 * 3600 + 1799), sched)
+    outside = match_runs(_passages(8 * 3600 + 1900, live_route="R_A", live_start_s=8 * 3600 + 1801), sched)
+    assert _status(inside)[0] == "A_0800"
+    assert _status(outside)[0] is None and _status(outside)[2] == "no_trip_within_30min"
+
+
+def test_one_trip_is_never_given_to_two_runs():
+    sched = _sched([("A_0800", "R_A", 8 * 3600), ("A_0810", "R_A", 8 * 3600 + 600)])
+    two = pd.concat([
+        _passages(8 * 3600 + 200, live_route="R_A", live_start_s=8 * 3600 + 200),
+        _passages(8 * 3600 + 260, live_route="R_A", live_start_s=8 * 3600 + 260).assign(run_id="run2", vehicle_id="V2"),
+    ])
+    m = match_runs(two, sched)
+    assert sorted(m["trip_id"].dropna()) == ["A_0800", "A_0810"]  # both near 08:00, but only one can have it
+
+
+def test_assignment_minimises_total_gap_not_the_first_best_pair():
+    # trips 08:00 and 08:10. Runs start 08:06 and 08:14. Greedy "nearest first" gives 08:06 -> 08:10 (4 min)
+    # and leaves 08:14 -> 08:00 (14 min); the minimum total gap is 08:06 -> 08:00 (6) + 08:14 -> 08:10 (4).
+    sched = _sched([("A_0800", "R_A", 8 * 3600), ("A_0810", "R_A", 8 * 3600 + 600)])
+    two = pd.concat([
+        _passages(8 * 3600 + 360, live_route="R_A", live_start_s=8 * 3600 + 360),
+        _passages(8 * 3600 + 840, live_route="R_A", live_start_s=8 * 3600 + 840).assign(run_id="run2", vehicle_id="V2"),
+    ])
+    m = match_runs(two, sched)
+    assert _status(m, "run1")[0] == "A_0800" and _status(m, "run2")[0] == "A_0810"
+
+
+def test_a_pair_with_a_large_spread_is_unmatched():
+    sched = _sched([("A_0800", "R_A", 8 * 3600)])
+    p = _passages(8 * 3600, live_route="R_A", live_start_s=8 * 3600)
+    p["obs_ts"] = [BASE + 8 * 3600, BASE + 8 * 3600 + 300, BASE + 8 * 3600 + 600 + 1500]  # last stop 25 min late
+    m = match_runs(p, sched)
+    assert _status(m)[0] is None and _status(m)[2] == "spread_too_large"
+    ok = _passages(8 * 3600 + 240, live_route="R_A", live_start_s=8 * 3600)  # a steady 4 min delay: spread 0
+    assert _status(match_runs(ok, sched))[0] == "A_0800"
+
+
+def test_high_confidence_needs_a_gap_under_half_the_headway():
+    sched = _sched([("A_0800", "R_A", 8 * 3600), ("A_0810", "R_A", 8 * 3600 + 600)])  # headway 10 min
+    near = match_runs(_passages(8 * 3600 + 180, live_route="R_A", live_start_s=8 * 3600 + 180), sched)
+    half = match_runs(_passages(8 * 3600 + 300, live_route="R_A", live_start_s=8 * 3600 + 300), sched)
+    assert _status(near)[1] == "high"
+    assert _status(half)[1] == "medium"  # exactly half a headway away: could be either trip
+
+
+def test_a_route_with_one_trip_a_day_cannot_be_high_confidence():
+    sched = _sched([("A_0800", "R_A", 8 * 3600)])
+    m = match_runs(_passages(8 * 3600, live_route="R_A", live_start_s=8 * 3600), sched)
+    assert _status(m)[0] == "A_0800" and _status(m)[1] == "medium"
+
+
+def test_feed_trip_id_is_high_confidence_and_observed_time_matches_are_medium():
+    sched = _sched([("A_0800", "R_A", 8 * 3600), ("A_0900", "R_A", 9 * 3600)])
+    forced = match_runs(_passages(8 * 3600, tagged="A_0900"), sched)
+    assert _status(forced)[1] == "high"
+    assert _status(match_runs(_passages(9 * 3600 + 60), sched))[1] == "medium"

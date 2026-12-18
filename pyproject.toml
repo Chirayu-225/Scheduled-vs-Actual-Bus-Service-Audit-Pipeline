@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.26",
+    "scipy>=1.11",
     "pandas>=2.1",
     "pyarrow>=14",
     "duckdb>=1.0",
