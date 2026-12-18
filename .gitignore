@@ -8,3 +8,7 @@ __pycache__/
 data/
 validation_report/
 .env
+.env.*
+!.env.example
+*.pbstream
+.streamlit/secrets.toml
