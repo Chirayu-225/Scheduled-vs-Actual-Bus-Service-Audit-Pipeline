@@ -36,8 +36,8 @@ HELP = {
     "timetable": "Observed running time of a whole trip against the published one. Built from matched runs.",
 }
 BADGE_HELP = {
-    "high": "High confidence: counted directly from the feed and the timetable, with no matching step.",
-    "experimental": "Experimental: depends on matching a bus to a scheduled trip, which cannot be checked on this data.",
+    "high": "Direct count: counted from the feed and the timetable, with no matching step.",
+    "experimental": "Matched (experimental): depends on matching a bus to a scheduled trip, which cannot be checked on this data.",
 }
 
 
@@ -145,6 +145,7 @@ h1, h2, h3 { letter-spacing: -0.01em; }
 .bus-state { border: 1px solid @LINE@; border-radius: 12px; padding: 24px; max-width: 720px; margin: 24px 0; }
 .bus-state h3 { margin-top: 0; }
 [data-baseweb="tab-list"] { gap: 8px; }
+.bus-source { margin-top: 24px; padding: 0 8px; font-size: 12px; opacity: .75; }
 div[data-testid="stHorizontalBlock"] { margin-bottom: 16px; }
 [data-testid="stExpander"] { border: 1px solid @LINE@; border-radius: 12px; }
 [data-testid="stSidebar"] [data-testid="stSidebarNav"] a, [data-testid="stSidebar"] a { border-radius: 8px; }
@@ -188,9 +189,19 @@ def chart(c: alt.Chart, height: int = 280) -> None:
     st.altair_chart(c, width="stretch", theme=None)
 
 
+def brand() -> None:
+    """Product name at the top of the sidebar (above the navigation)."""
+    import base64
+    p = palette()
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="32"><text x="0" y="22" font-family="Inter,Arial,sans-serif" '
+           f'font-size="16" font-weight="700" fill="{p["text"]}">Bus Schedule vs Reality</text></svg>')
+    uri = "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+    st.logo(uri, size="large")
+
+
 # ------------------------------------------------------------------ components
 def badge(kind: str) -> str:
-    text = {"high": "High confidence", "experimental": "Experimental"}[kind]
+    text = {"high": "Direct count", "experimental": "Matched (experimental)"}[kind]
     return f'<span class="bus-badge {kind}" title="{html.escape(BADGE_HELP[kind])}">{text}</span>'
 
 

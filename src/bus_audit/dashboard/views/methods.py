@@ -29,8 +29,8 @@ def render() -> None:
     ui.takeaway("Everything behind the numbers. Open a section to see it.")
 
     with st.expander("How to read the numbers", expanded=True):
-        st.markdown(f"{ui.badge('high')} counted directly from the feed and the timetable, no matching step. "
-                    f"{ui.badge('experimental')} depends on matching a bus to a scheduled trip, which cannot be checked here.",
+        st.markdown(f"{ui.badge('high')} a direct count from the feed and the timetable, with no matching step. "
+                    f"{ui.badge('experimental')} depends on matching a bus to a scheduled trip, which cannot be checked on this data.",
                     unsafe_allow_html=True)
         st.dataframe(pd.DataFrame([
             ("Live vs scheduled trips", ui.HELP["ratio"]),
