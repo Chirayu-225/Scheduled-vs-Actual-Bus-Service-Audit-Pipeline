@@ -119,13 +119,17 @@ docker compose --profile stream up --build        # also Redpanda + poller + con
 
 1. Register at <https://otd.delhi.gov.in> to get a real-time API key, and download the static GTFS.
 2. Save the static zip as `data/static/gtfs.zip`.
-3. Put the key in `.env` (copy `.env.example`), then record:
+3. Put the key in `.env` (copy `.env.example`; `.env` is git-ignored), then record:
    ```bash
-   export BUS_AUDIT_API_KEY=your_key
-   bus-audit poll --record          # leave it running 2-3 days before the event
+   bus-audit poll                   # polls every 30 s, writes data/bronze, leave it running for days
    bus-audit run
    ```
-4. For the demo, use the recorded `.pbstream` files with `bus-audit replay`. Do not depend on the
+   On Windows: `powershell -ExecutionPolicy Bypass -File scripts\record.ps1`. The key is sent in the
+   `x-api-key` header and is removed from all logs. Network errors are retried with backoff (30 s up
+   to 5 min); a bad response is logged and skipped. One log line per poll goes to the console and to
+   `data/logs/poll.log` (rotating, 5 MB x 10 files). Add `--record` (or `-Raw`) to also keep raw
+   payloads for `bus-audit replay`.
+4. For the demo, run on the recorded bronze data (or on `.pbstream` files with `bus-audit replay`). Do not depend on the
    live feed while judges watch.
 
 Full GTFS check: `scripts/validate_gtfs.sh data/output/corrected_gtfs_latest.zip` (needs Java 17+).

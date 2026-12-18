@@ -38,6 +38,7 @@ def _main(argv: list[str] | None = None) -> None:
     p.add_argument("--url", help="feed URL (default: Delhi OTD; use the mock endpoint for demos)")
     p.add_argument("--max-polls", type=int)
     p.add_argument("--record", action="store_true", help="also save raw payloads for replay")
+    p.add_argument("--log-file", type=Path, help="rotating log file (default: <data-dir>/logs/poll.log)")
 
     p = sub.add_parser("consume", help="read payloads from Redpanda/Kafka into bronze")
     p.add_argument("--max-messages", type=int)
@@ -70,8 +71,9 @@ def _main(argv: list[str] | None = None) -> None:
 
         print(f"bronze rows written: {replay_files(settings)}")
     elif args.cmd == "poll":
-        from .ingest.poller import poll
+        from .ingest.poller import poll, setup_poll_logging
 
+        print(f"logging to {setup_poll_logging(settings, args.log_file)}")
         print(f"rows ingested: {poll(settings, args.url, args.max_polls, args.record)}")
     elif args.cmd == "consume":
         from .ingest.consumer import consume

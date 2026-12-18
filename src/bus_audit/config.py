@@ -11,6 +11,23 @@ def _env(name: str, default: str) -> str:
     return os.environ.get(name, default)
 
 
+def load_dotenv(path: str | Path = ".env") -> None:
+    """Read KEY=VALUE lines from a .env file into os.environ. Real environment variables win."""
+    path = Path(path)
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.removeprefix("export ").partition("=")
+        name, value = name.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if name:
+            os.environ.setdefault(name, value)
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = field(default_factory=lambda: Path(_env("BUS_AUDIT_DATA_DIR", "data")))
@@ -23,7 +40,8 @@ class Settings:
         )
     )
     api_key: str = field(default_factory=lambda: _env("BUS_AUDIT_API_KEY", ""))
-    poll_seconds: float = field(default_factory=lambda: float(_env("BUS_AUDIT_POLL_SECONDS", "10")))
+    api_key_header: str = field(default_factory=lambda: _env("BUS_AUDIT_API_KEY_HEADER", "x-api-key"))
+    poll_seconds: float = field(default_factory=lambda: float(_env("BUS_AUDIT_POLL_SECONDS", "30")))
 
     # Optional Redpanda / Kafka. Empty value = write straight to Parquet.
     kafka_bootstrap: str = field(default_factory=lambda: _env("BUS_AUDIT_KAFKA_BOOTSTRAP", ""))
@@ -43,6 +61,14 @@ class Settings:
     @property
     def static_gtfs(self) -> Path:
         return self.data_dir / "static" / "gtfs.zip"
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.data_dir / "cache"
+
+    @property
+    def log_dir(self) -> Path:
+        return self.data_dir / "logs"
 
     @property
     def raw_dir(self) -> Path:
@@ -66,4 +92,5 @@ class Settings:
 
 
 def get_settings() -> Settings:
+    load_dotenv()
     return Settings()
