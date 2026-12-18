@@ -297,10 +297,12 @@ def test_a_constant_offset_and_a_slow_drift_are_accepted():
     assert drift["drift_slope"].iloc[0] == pytest.approx(0.1, abs=1e-6)
 
 
-def test_scatter_and_a_fast_drift_are_rejected():
+def test_scatter_and_a_step_are_rejected_but_a_fast_drift_is_not():
     scatter = _long_trip([0, 900, 0, 900, 0, 900, 0, 900, 0, 900])  # alternately on time and 15 min late
-    fast = _long_trip([0.4 * 300 * i for i in range(10)])  # 2 min worse at every stop: slope 0.4
-    assert _status(scatter)[2] == "poor_fit" and _status(fast)[2] == "poor_fit"
+    step = _long_trip([0] * 5 + [1500] * 5)  # on time, then suddenly 25 min late: not one trip's behaviour
+    fast = _long_trip([0.4 * 300 * i for i in range(10)])  # 2 min worse at every stop: a very slow bus, but a clean line
+    assert _status(scatter)[2] == "poor_fit" and _status(step)[2] == "poor_fit"
+    assert _status(fast)[2] == "matched"  # drift is the signal the project measures, not a reason to reject
 
 
 def test_the_old_spread_rule_would_have_rejected_a_steady_long_drift():

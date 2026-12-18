@@ -38,8 +38,7 @@ ORIGIN_TOL_M = 25.0
 START_TOL_M = 60.0
 END_TOL_M = 40.0
 MAX_MATCH_S = 1800  # a run and a trip more than 30 min apart in start time are not the same trip
-MAX_DRIFT = 0.25  # |slope| of (observed - scheduled) against scheduled time, s per s: 15 s per minute is already a lot
-MAX_RESIDUAL_S = 300  # p90 of |residual| around that line: a constant offset and slow drift are fine, scatter is not
+MAX_RESIDUAL_S = 300  # p90 of |residual| around the line of (observed - scheduled) against time: scatter is not a fit
 MIN_COMMON_STOPS = 3
 MAX_ENTRY_OFFSET_S = 120  # for high confidence the run must be seen within 2 min (of schedule) of the trip's start
 MAX_DELAY_S = 7200  # no stop of a pair may be observed more than 2 h from its schedule (the arrivals schema limit)
@@ -335,9 +334,10 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
       start_time    the feed gives route_id and start_time (the Delhi feed): per route and service day,
                     one-to-one minimum-cost assignment of runs to scheduled trips on the start-time
                     difference, at most MAX_MATCH_S. A pair is then checked: a robust (Theil-Sen) line through
-                    (observed - scheduled) against scheduled time over the stops they share may have any constant
-                    offset but a slope of at most MAX_DRIFT and a p90 residual of at most MAX_RESIDUAL_S, otherwise
-                    the run stays unmatched ("poor_fit"). So does one with a stop more than MAX_DELAY_S (2 h) from
+                    (observed - scheduled) against scheduled time over the stops they share may have any offset and
+                    any drift (a slow or fast bus is the timetable error this project measures, not a wrong pair),
+                    but the p90 of the residuals around it must be at most MAX_RESIDUAL_S, otherwise the run stays
+                    unmatched ("poor_fit"). So does one with a stop more than MAX_DELAY_S (2 h) from
                     its schedule (a stale start_time). Confidence is high only when the start gap is under half the
                     scheduled headway, the fit was checked, and the run was first seen within MAX_ENTRY_OFFSET_S of the
                     trip's scheduled start (the feed's start_time is about when the bus was first seen, so for a bus
@@ -436,7 +436,7 @@ def match_runs(passages: pd.DataFrame, sched: pd.DataFrame) -> pd.DataFrame:
             if r.max_abs_s > MAX_DELAY_S:  # the start_time is stale: the bus is hours away from this trip's schedule
                 done(r.run_id, gap=r.gap_s, spread=r.spread_s, status="implausible_delay", **fit)
                 continue
-            if not np.isnan(r.fit_residual_s) and (abs(r.drift_slope) > MAX_DRIFT or r.fit_residual_s > MAX_RESIDUAL_S):
+            if not np.isnan(r.fit_residual_s) and r.fit_residual_s > MAX_RESIDUAL_S:
                 done(r.run_id, gap=r.gap_s, spread=r.spread_s, status="poor_fit", **fit)
                 continue
             # The feed's start_time is about when the bus was first seen, not always when its trip began. A bus first
