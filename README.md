@@ -4,11 +4,13 @@ Delhi publishes a bus timetable (static GTFS) and a live feed of bus positions (
 This pipeline records the live feed, lines it up with the timetable, and shows where the timetable and the street disagree.
 It also writes a corrected GTFS zip that uses the observed running times.
 
-![Overview](docs/img/1-overview.png)
+![Overview: one sentence, three cards, one chart](docs/img/1-overview.png)
+
+*Overview. The headline is a counted number, not a matched one; every card says how far to trust it.*
 
 ## What it found on a real recording
 
-4.8 hours of the Delhi feed (2026-12-18, 10:09 to 14:56 IST, 548 polls, 6,385 vehicles) against the static feed (80,357 trips).
+4.8 hours of the Delhi feed (2026-12-18, 10:09 to 14:56 IST, 546 usable polls of 548, 6,385 vehicles) against the static feed (80,357 trips).
 Full numbers, labels and limits are in [RESULTS.md](RESULTS.md). The three that matter most, with their caveats:
 
 | Number | Caveat |
@@ -20,8 +22,17 @@ Full numbers, labels and limits are in [RESULTS.md](RESULTS.md). The three that 
 The corrected timetable retimes 9,323 trips. The MobilityData validator (7.1.0) finds 0 errors and 114,161 warnings in it, the same as the source feed.
 An observed segment that implies more than 60 km/h, or more than 1.5 times the fastest scheduled speed, keeps its scheduled time (5,900 of 28,688 segment-hours).
 
-More pages: [supply by route and hour](docs/img/2-supply.png), [ghost leads](docs/img/3-ghost-leads.png),
-[before and after timetable](docs/img/4-before-after.png), [feed health](docs/img/5-feed-health.png).
+The dashboard has four pages. Each shows the answer first, one filter and one chart next, and the evidence in expanders.
+
+| Page | Screenshot | What it shows |
+|---|---|---|
+| Routes, Supply | ![Routes: supply](docs/img/2-routes-supply.png) | Pick a route: scheduled against live trips by hour, with three KPI cards. |
+| Routes, Timetable | ![Routes: timetable](docs/img/3-routes-timetable.png) | Published, observed and corrected running time for that route (experimental). |
+| Issues | ![Issues](docs/img/4-issues.png) | Missing trip leads and clumped buses: sorted top 10 and a show-all list. |
+| Data and Methods | ![Data and Methods](docs/img/5-data-methods.png) | How to read the numbers, feed health, known limits, replay map. |
+| Narrow screen | ![Overview on a phone-width screen](docs/img/6-overview-narrow.png) | The same Overview at 390 px wide. |
+
+The previous dashboard is in `docs/img/previous/` for comparison.
 
 ## Architecture
 

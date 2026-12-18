@@ -1,6 +1,6 @@
 # Results on the real Delhi recording
 
-Frozen after the final matching round. Recording: 2026-12-18 10:09:44 to 14:56:05 IST (4.8 h), 548 polls every 30 s,
+Frozen after the final matching round. Recording: 2026-12-18 10:09:44 to 14:56:05 IST (4.8 h), 548 polls every 30 s (546 used),
 static feed `data/static/gtfs.zip` (80,357 trips, 2,574 routes). Pipeline run time 884 s, peak memory 2,991 MB.
 The numbers below are in `data/gold/summary.json` and the gold tables.
 
@@ -19,7 +19,7 @@ The numbers below are in `data/gold/summary.json` and the gold tables.
 
 | | |
 |---|---|
-| Polls used / degraded polls excluded | 548 / 2 (6,932 rows) |
+| Polls recorded / degraded polls excluded | 548 / 2 (6,932 rows), so 546 used |
 | Positions with a GPS time ahead of the feed clock, removed | 74 |
 | Unique live trip_ids (vehicle, trip_id keys) | 34,038 |
 | Blocks (key cut at a 10 min silence) | 34,834 |

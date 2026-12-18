@@ -1,25 +1,94 @@
-"""Every dashboard page renders on the simulated results without an exception."""
+"""The dashboard: every page renders on simulated and real gold, numbers match the summary, empty states are friendly."""
 
+import json
+from pathlib import Path
+
+import pytest
 from streamlit.testing.v1 import AppTest
 
-PAGES = ["Overview", "Supply by route and hour", "Feed health", "Ghost candidates", "Before and after timetable",
-         "Bunching (experimental)", "Replay map", "Methods and limits"]
+from bus_audit.dashboard import ui
+
+APP = "../src/bus_audit/dashboard/app.py"
+PAGES = ["Overview", "Routes", "Issues", "Data and Methods"]
+LEGACY = {"Supply by route and hour": "Routes", "Before and after timetable": "Routes", "Ghost candidates": "Issues",
+          "Bunching (experimental)": "Issues", "Feed health": "Data and Methods", "Replay map": "Data and Methods",
+          "Methods and limits": "Data and Methods"}
+REAL = Path(__file__).resolve().parents[1] / "data"
 
 
-def test_every_page_renders(sim_settings, monkeypatch):
-    settings, _, _ = sim_settings
-    monkeypatch.setenv("BUS_AUDIT_DATA_DIR", str(settings.data_dir))
-    at = AppTest.from_file("../src/bus_audit/dashboard/app.py", default_timeout=60).run()
-    assert not at.exception
+def _open(data_dir, page: str, monkeypatch) -> AppTest:
+    monkeypatch.setenv("BUS_AUDIT_DATA_DIR", str(data_dir))
+    at = AppTest.from_file(APP, default_timeout=120)
+    at.query_params["page"] = page
+    return at.run()
+
+
+def _text(at: AppTest) -> str:
+    return " ".join(m.value for m in at.markdown)
+
+
+def _check_all_pages(data_dir, monkeypatch):
     for page in PAGES:
-        at.sidebar.radio[0].set_value(page).run()
+        at = _open(data_dir, page, monkeypatch)
         assert not at.exception, (page, [e.value for e in at.exception])
+        assert not at.error, (page, [e.value for e in at.error])  # a page failure becomes a friendly error panel
+        assert f"# {page}" in _text(at)
+        assert "Data period" in _text(at)  # the status strip is on every page
 
 
-def test_overview_labels_trip_level_numbers(sim_settings, monkeypatch):
+def test_every_page_renders_on_simulated_gold(sim_settings, monkeypatch):
+    _check_all_pages(sim_sim := sim_settings[0].data_dir, monkeypatch)
+    assert sim_sim
+
+
+@pytest.mark.skipif(not (REAL / "gold" / "summary.json").exists(), reason="no real recording in data/")
+def test_every_page_renders_on_real_gold(monkeypatch):
+    _check_all_pages(REAL, monkeypatch)
+
+
+def test_old_page_names_still_open_the_right_page(sim_settings, monkeypatch):
+    for old, new in LEGACY.items():
+        at = _open(sim_settings[0].data_dir, old, monkeypatch)
+        assert f"# {new}" in _text(at), (old, new)
+
+
+def test_overview_shows_the_summary_numbers_unchanged(sim_settings, monkeypatch):
+    settings, summary, _ = sim_settings
+    at = _open(settings.data_dir, "Overview", monkeypatch)
+    s = json.loads((settings.gold_dir / "summary.json").read_text())
+    text = _text(at)
+    assert ui.fmt_ratio(s["live_per_scheduled"]) in text
+    assert ui.fmt_count(s["live_starts"]) in text and ui.fmt_count(s["scheduled_starts"]) in text
+    assert "High confidence" in text  # badge on the matching-free cards
+    detail = " ".join(df.value.to_string() for df in at.dataframe)
+    assert "Experimental" in detail  # trip-level results sit in the details, labelled
+
+
+def test_no_experimental_number_is_a_headline_or_a_main_kpi_on_overview(sim_settings, monkeypatch):
+    at = _open(sim_settings[0].data_dir, "Overview", monkeypatch)
+    head = next(m.value for m in at.markdown if m.value.startswith('<p class="bus bus-headline">'))
+    assert "Missing" not in head and "Clumped" not in head and "On time" not in head
+    cards = [m.value for m in at.markdown if m.value.startswith('<div class="bus bus-card">')]
+    assert len(cards) == 3 and all("Experimental" not in c for c in cards)
+
+
+def test_issues_counts_match_the_tables(sim_settings, monkeypatch):
     settings, _, _ = sim_settings
-    monkeypatch.setenv("BUS_AUDIT_DATA_DIR", str(settings.data_dir))
-    at = AppTest.from_file("../src/bus_audit/dashboard/app.py", default_timeout=60).run()
-    labels = [m.label for m in at.metric]
-    assert labels[0].startswith("Live trip starts per scheduled start")  # the supply ratio leads
-    assert any("high-confidence" in x for x in labels) and any("experimental" in x for x in labels)
+    at = _open(settings.data_dir, "Issues", monkeypatch)
+    from bus_audit.analytics.metrics import load_gold
+    n = len(load_gold(settings, "ghost_trips"))
+    assert ui.fmt_count(n) in _text(at)
+    top10 = at.dataframe[0].value
+    assert len(top10) <= 10
+
+
+def test_a_missing_results_folder_shows_the_one_command_demo(tmp_path, monkeypatch):
+    at = _open(tmp_path, "Overview", monkeypatch)
+    assert not at.exception
+    assert "No results yet" in _text(at)
+    assert any("scripts" in c.value and "demo.ps1" in c.value for c in at.code)
+
+
+def test_number_formats():
+    assert ui.fmt_ratio(1.321) == "1.32x" and ui.fmt_count(27333) == "27.3k" and ui.fmt_count(742) == "742"
+    assert ui.fmt_pct(25.71) == "25.7%" and ui.fmt_signed_min(5.34) == "+5.3 min"
