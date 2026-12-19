@@ -194,8 +194,9 @@ def brand() -> None:
     """Product name at the top of the sidebar (above the navigation)."""
     import base64
     p = palette()
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="32"><text x="0" y="22" font-family="Inter,Arial,sans-serif" '
-           f'font-size="16" font-weight="700" fill="{p["text"]}">Bus Schedule vs Reality</text></svg>')
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40" viewBox="0 0 200 40" font-family="Inter,Arial,sans-serif" '
+           f'font-size="15" font-weight="700" fill="{p["text"]}"><text x="0" y="16">Scheduled vs Actual</text>'
+           f'<text x="0" y="34">Bus Service Audit Pipeline</text></svg>')
     uri = "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
     st.logo(uri, size="large")
 

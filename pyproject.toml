@@ -3,9 +3,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bus-audit"
+name = "scheduled-vs-actual-bus-service-audit-pipeline"
 version = "0.1.0"
-description = "Bus Schedule vs Reality Audit Pipeline: compares GTFS timetables with GTFS-RT GPS data and publishes a corrected timetable."
+description = "Scheduled vs Actual Bus Service Audit Pipeline: audits a published bus timetable against live vehicle positions: service supply, feed health and schedule drift."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -29,7 +29,7 @@ orchestration = ["dagster>=1.7", "dagster-webserver>=1.7"]
 stream = ["confluent-kafka>=2.3"]
 dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.4"]
 screenshots = ["playwright>=1.40"]  # dev only: docs/img screenshots; also run `playwright install chromium` or use installed Chrome
-all = ["bus-audit[dashboard,orchestration,stream,dev]"]
+all = ["scheduled-vs-actual-bus-service-audit-pipeline[dashboard,orchestration,stream,dev]"]
 
 [project.scripts]
 bus-audit = "bus_audit.cli:main"

@@ -1,4 +1,6 @@
-# Results on the real Delhi recording
+# Scheduled vs Actual Bus Service Audit Pipeline: results on the real Delhi recording
+
+Audits a published bus timetable against live vehicle positions: service supply, feed health and schedule drift.
 
 Frozen after the final matching round. Recording: 2026-12-18 10:09:44 to 14:56:05 IST (4.8 h), 548 polls every 30 s (546 used),
 static feed `data/static/gtfs.zip` (80,357 trips, 2,574 routes). Pipeline run time 884 s, peak memory 2,991 MB.

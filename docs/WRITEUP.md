@@ -1,4 +1,6 @@
-# What I built, what I found, what I got wrong
+# Scheduled vs Actual Bus Service Audit Pipeline: what I built, what I found, what I got wrong
+
+Audits a published bus timetable against live vehicle positions: service supply, feed health and schedule drift.
 
 I wanted to know whether Delhi's published bus timetable matches what buses actually do. The city publishes the timetable (GTFS) and a live feed
 of bus positions. I recorded the live feed for 4.8 hours on one morning, lined it up with the timetable, and built a dashboard and a corrected timetable.

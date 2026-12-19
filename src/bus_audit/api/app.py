@@ -42,7 +42,7 @@ class MockFeed:
 
 def create_app(settings: Settings | None = None, mock_speed: float = 10.0) -> FastAPI:
     settings = settings or get_settings()
-    app = FastAPI(title="Bus Schedule vs Reality Audit API", version="0.1.0")
+    app = FastAPI(title="Scheduled vs Actual Bus Service Audit Pipeline API", version="0.1.0")
     state: dict = {}
 
     @app.get("/health")

@@ -1,4 +1,6 @@
-# Bus Schedule vs Reality Audit
+# Scheduled vs Actual Bus Service Audit Pipeline
+
+Audits a published bus timetable against live vehicle positions: service supply, feed health and schedule drift.
 
 Delhi publishes a bus timetable (static GTFS) and a live feed of bus positions (GTFS-RT), but nobody checks one against the other.
 This pipeline records the live feed, lines it up with the timetable, and shows where the timetable and the street disagree.

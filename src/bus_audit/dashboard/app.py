@@ -11,7 +11,7 @@ import streamlit as st
 from bus_audit.dashboard import ui
 from bus_audit.dashboard.views import issues, methods, overview, routes
 
-st.set_page_config(page_title="Bus Schedule vs Reality", page_icon=":material/directions_bus:", layout="wide",
+st.set_page_config(page_title="Scheduled vs Actual Bus Service Audit Pipeline", page_icon=":material/directions_bus:", layout="wide",
                    initial_sidebar_state="auto")
 ui.inject_css()
 

@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def _main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="bus-audit", description="Bus Schedule vs Reality Audit Pipeline")
+    parser = argparse.ArgumentParser(prog="bus-audit", description="Scheduled vs Actual Bus Service Audit Pipeline")
     parser.add_argument("--data-dir", type=Path, help="override BUS_AUDIT_DATA_DIR")
     parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="cmd", required=True)
