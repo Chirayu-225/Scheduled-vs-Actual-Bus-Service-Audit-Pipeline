@@ -12,3 +12,6 @@ validation_report/
 !.env.example
 *.pbstream
 .streamlit/secrets.toml
+
+# a virtual environment named "bus" at the repo root (anchored, so src/bus_audit is not hidden)
+/bus/
