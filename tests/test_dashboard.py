@@ -112,8 +112,13 @@ def test_routes_default_and_trip_floor():
     sup = pd.DataFrame({"route_id": ["a", "a", "b", "c"], "hour": [10, 11, 10, 10],
                         "scheduled_starts": [10, 12, 30, 5], "live_starts": [10, 20, 36, 50]})
     # overall = 116/57 = 2.04; a = 30/22 = 1.36; b = 1.2; c has only 5 scheduled so is excluded
-    assert default_route(sup) == ("a", True)
-    assert default_route(sup.assign(scheduled_starts=1))[1] is False
+    assert default_route(sup) == ("a", "supply")
+    assert default_route(sup.assign(scheduled_starts=1))[1] == "fallback"
+    # only b has an hour with 3+ observed trips; a is closer to the overall ratio but has none, so b wins
+    drift = pd.DataFrame({"route_id": ["a", "b", "b"], "trips": [2, 4, 1]})
+    assert default_route(sup, drift) == ("b", "full")
+    # if no qualifying route has 3+ trips anywhere, the earlier rule stands
+    assert default_route(sup, drift.assign(trips=2)) == ("a", "supply")
     assert hh(7) == "07:00" and hh(13.0) == "13:00"
 
 

@@ -17,14 +17,24 @@ def hh(h) -> str:
     return f"{int(h):02d}:00"
 
 
-def default_route(sup: pd.DataFrame) -> tuple:
-    """A route with enough scheduled trips whose live/scheduled ratio is closest to the overall ratio."""
+def default_route(sup: pd.DataFrame, drift: pd.DataFrame | None = None) -> tuple:
+    """Pick the default route. Returns (route_id, rule), rule being "full", "supply" or "fallback".
+
+    full: at least 20 scheduled trips and an hour with 3+ observed trips (both tabs show a chart);
+    supply: at least 20 scheduled trips only; fallback: the route with the most live trips.
+    Within a rule the live/scheduled ratio closest to the overall ratio wins.
+    """
     overall = sup["live_starts"].sum() / max(sup["scheduled_starts"].sum(), 1)
     g = sup.groupby("route_id")[["scheduled_starts", "live_starts"]].sum()
     big = g[g["scheduled_starts"] >= MIN_SCHEDULED]
-    if big.empty:
-        return g["live_starts"].idxmax(), False
-    return ((big["live_starts"] / big["scheduled_starts"]) - overall).abs().idxmin(), True
+    if drift is not None and len(drift):
+        seen = drift[drift["trips"] >= MIN_TRIPS]["route_id"].unique()
+        both = big[big.index.isin(seen)]
+        if len(both):
+            return ((both["live_starts"] / both["scheduled_starts"]) - overall).abs().idxmin(), "full"
+    if len(big):
+        return ((big["live_starts"] / big["scheduled_starts"]) - overall).abs().idxmin(), "supply"
+    return g["live_starts"].idxmax(), "fallback"
 
 
 @ui.safe
@@ -36,13 +46,17 @@ def render() -> None:
         return
     td = ui.table("trip_drift")
     routes = sorted(sup["route_id"].unique())
-    first, qualified = default_route(sup)
+    first, rule = default_route(sup, td)
     routes = [first] + [r for r in routes if r != first]
     route = st.selectbox("Route", routes, format_func=lambda r: f"{ui.route_label(r)}  (id {r})")
     if route == first:
-        st.caption(f"Showing a route with at least {MIN_SCHEDULED} scheduled trips whose live-to-scheduled ratio is closest to the overall "
-                   "ratio. Pick another to compare." if qualified else
-                   "No route has enough scheduled trips for a typical pick, so this is the route with the most live trips.")
+        st.caption({
+            "full": f"Showing a route with at least {MIN_SCHEDULED} scheduled trips and an hour with {MIN_TRIPS}+ observed trips "
+                    "(so both tabs have a chart), whose live-to-scheduled ratio is closest to the overall ratio. Pick another to compare.",
+            "supply": f"Showing a route with at least {MIN_SCHEDULED} scheduled trips whose live-to-scheduled ratio is closest to the "
+                      "overall ratio. No such route has timetable data, so the Timetable tab may be empty.",
+            "fallback": "No route has enough scheduled trips for a typical pick, so this is the route with the most live trips.",
+        }[rule])
     tab_supply, tab_time = st.tabs(["Supply", "Timetable"])
     with tab_supply:
         supply_tab(sup[sup["route_id"] == route])
@@ -114,8 +128,10 @@ def timetable_tab(d: pd.DataFrame) -> None:
                                                               range=[[1, 0], [1, 0], [6, 3]]), legend=None),
         tooltip=["label:O", "Series:N", alt.Tooltip("min:Q", format=".1f")])
     last = long[long["hour"] == long["hour"].max()] if len(long) else long
+    span = max(float(long["min"].max()), 1.0) if len(long) else 1.0  # nudge label heights so close lines stay readable
+    last = last.assign(ypos=last["min"] + last["Series"].map({"Observed": 0.03, "Corrected": -0.03, "Published": 0.0}) * span)
     labels = alt.Chart(last).mark_text(align="left", dx=8, font="Inter", fontSize=12, fontWeight=600).encode(
-        x=alt.X("label:O"), y="min:Q", text="Series:N",
+        x=alt.X("label:O"), y="ypos:Q", text="Series:N",
         color=alt.Color("Series:N", scale=alt.Scale(domain=["Published", "Observed", "Corrected"],
                                                     range=[p["grey"], p["accent"], p["warm"]]), legend=None))
     if shown.empty:
