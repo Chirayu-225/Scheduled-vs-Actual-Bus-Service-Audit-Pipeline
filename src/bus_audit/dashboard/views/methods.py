@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 
 import pandas as pd
-import pydeck as pdk
 import streamlit as st
 
 from bus_audit.dashboard import ui
@@ -61,9 +60,6 @@ def render() -> None:
     with st.expander("Known limits"):
         st.markdown(known_limits())
 
-    with st.expander("Replay map"):
-        replay_map()
-
     with st.expander("Cleaning counts"):
         st.json({k: v for k, v in s.get("quality", {}).items() if k != "degraded_poll_ts"})
 
@@ -72,27 +68,3 @@ def render() -> None:
             st.markdown(ui.RESULTS_MD.read_text(encoding="utf-8"))
         else:
             ui.empty_state("results file")
-
-
-def replay_map() -> None:
-    path = ui.settings().silver_dir / "snapped_positions.parquet"
-    if not path.exists():
-        ui.empty_state("map data")
-        return
-    if not st.toggle("Load the map", help="Reads every snapped position, which can take a few seconds."):
-        return
-    pos = pd.read_parquet(path)
-    lo, hi = int(pos["ts"].min()), int(pos["ts"].max())
-    t = st.slider("Time", min_value=lo, max_value=hi, value=lo + (hi - lo) // 2, step=30, format="")
-    st.caption(ui.local(pd.Series([t])).iloc[0].strftime("%d %b %Y %H:%M:%S %Z"))
-    near = pos[(pos["ts"] <= t) & (pos["ts"] > t - 60)].sort_values("ts").groupby("vehicle_id").tail(1)
-    events = ui.table("bunching_events")
-    clumped = set()
-    if not events.empty:
-        live = events[(events["obs_ts"] <= t) & (events["obs_ts"] > t - 300)]
-        clumped = set(live["vehicle_id"]) | set(live["leader_vehicle_id"])
-    near = near.assign(color=[[217, 119, 6] if v in clumped else [29, 78, 216] for v in near["vehicle_id"]])
-    layer = pdk.Layer("ScatterplotLayer", near, get_position="[lon, lat]", get_fill_color="color", get_radius=90, pickable=True)
-    view = pdk.ViewState(latitude=float(pos["lat"].mean()), longitude=float(pos["lon"].mean()), zoom=11.5)
-    st.pydeck_chart(pdk.Deck(layers=[layer], initial_view_state=view, tooltip={"text": "{vehicle_id}\nroute {route_id}"}))
-    st.caption("Only buses that matched a route shape are drawn. Orange = in a clumped-buses incident in the last 5 minutes.")

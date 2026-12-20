@@ -24,14 +24,15 @@ Full numbers, labels and limits are in [RESULTS.md](RESULTS.md). The three that 
 The corrected timetable retimes 9,323 trips. The MobilityData validator (7.1.0) finds 0 errors and 114,161 warnings in it, the same as the source feed.
 An observed segment that implies more than 60 km/h, or more than 1.5 times the fastest scheduled speed, keeps its scheduled time (5,900 of 28,688 segment-hours).
 
-The dashboard has four pages. Each shows the answer first, one filter and one chart next, and the evidence in expanders.
+The dashboard has five pages. Each shows the answer first, one filter and one chart next, and the evidence in expanders.
 
 | Page | Screenshot | What it shows |
 |---|---|---|
 | Routes, Supply | ![Routes: supply](docs/img/2-routes-supply.png) | Opens on a typical route (20+ scheduled trips, a ratio near the overall one, and timetable data): scheduled against live trips by hour. |
 | Routes, Timetable | ![Routes: timetable](docs/img/3-routes-timetable.png) | Published, observed and corrected running time for the same route, labelled on the lines; hours with fewer than 3 trips are left out (matched, experimental). |
 | Issues | ![Issues](docs/img/4-issues.png) | Missing trip leads (with the "not a cancelled trip" callout) and clumped buses: top 10 and a show-all list. |
-| Data and Methods | ![Data and Methods](docs/img/5-data-methods.png) | How to read the numbers, feed health, known limits, replay map. |
+| Data and Methods | ![Data and Methods](docs/img/5-data-methods.png) | How to read the numbers, feed health, known limits. |
+| Map | ![Map](docs/img/7-map.png) | Replay where the buses were: drag the time, filter by route; orange buses are in a clumped-buses incident. |
 | Narrow screen | ![Overview on a phone-width screen](docs/img/6-overview-narrow.png) | The same Overview at 390 px wide. |
 
 The previous dashboard is in `docs/img/previous/` for comparison.

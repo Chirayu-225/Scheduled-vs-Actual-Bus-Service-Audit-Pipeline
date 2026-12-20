@@ -9,9 +9,9 @@ from streamlit.testing.v1 import AppTest
 from bus_audit.dashboard import ui
 
 APP = "../src/bus_audit/dashboard/app.py"
-PAGES = ["Overview", "Routes", "Issues", "Data and Methods"]
+PAGES = ["Overview", "Routes", "Map", "Issues", "Data and Methods"]
 LEGACY = {"Supply by route and hour": "Routes", "Before and after timetable": "Routes", "Ghost candidates": "Issues",
-          "Bunching (experimental)": "Issues", "Feed health": "Data and Methods", "Replay map": "Data and Methods",
+          "Bunching (experimental)": "Issues", "Feed health": "Data and Methods", "Replay map": "Map",
           "Methods and limits": "Data and Methods"}
 REAL = Path(__file__).resolve().parents[1] / "data"
 
